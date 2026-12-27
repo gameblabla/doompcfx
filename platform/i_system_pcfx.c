@@ -597,13 +597,30 @@ void pcfx_present_flush(void)
 {
     uint32_t spin = 0;
     while (g_pcfx_flip.pend && spin++ < 4000000u)
-        ;
+        pcfx_clock_check();             /* the timer interrupt makes the flip */
     if (s_pend_buf >= 0) {
         s_display_buf = s_pend_buf;
         s_pend_buf = -1;
     }
     for (spin = 0; g_pcfx_upload_pend && spin < 4000000u; spin++)
         pcfx_present_poll();
+}
+
+/* For the fatal error panel: put the buffer it will be drawn into on the screen.  In a
+ * level s_display_buf is the frame BEFORE the one shown (the interrupt flips, we note it
+ * with the next frame), so the panel went into a hidden buffer and an I_Error looked
+ * like a hang, unless it came just before the flip. */
+void pcfx_present_fatal(void)
+{
+    uint32_t psw = pcfx_irq_save();     /* also called from an exception, any state */
+    g_pcfx_flip.pend = 0;
+    pcfx_irq_restore(psw);
+    s_pend_buf = -1;
+    s_triple = s_im_mode = 0;
+    video_wait_vsync();
+    psw = pcfx_irq_save();
+    king_set_display_page(s_display_buf, PAGE_TOP());
+    pcfx_irq_restore(psw);
 }
 
 static void pcfx_rainbow_init(void)
@@ -1277,9 +1294,29 @@ static uint32_t s_mouse_btn;
 static int      s_mouse_seen;
 static int      s_mouse_burst = 1;           /* tics left in this build burst  */
 
+/* contrlr_pad_read waits for the port without a limit, every tic.  A scan takes 72 us;
+ * after about 2 ms this one resets the port and reports what it read last. */
+static uint32_t pad_read(unsigned port)
+{
+    static uint32_t last[2];
+    uint32_t v;
+    unsigned at = port << 7, spins = 2000;
+
+    __asm__ volatile ("out.h %0, 0[%1]" : : "r"(7), "r"(at) : "memory");
+    do {
+        __asm__ volatile ("in.h 0[%1], %0" : "=r"(v) : "r"(at) : "memory");
+        if ((v & 9u) != 1u) {           /* not (busy and no data yet) */
+            __asm__ volatile ("in.w 0x40[%1], %0" : "=r"(v) : "r"(at) : "memory");
+            return last[port] = v;
+        }
+    } while (--spins);
+    contrlr_port_init((int)port);
+    return last[port];
+}
+
 void pcfx_mouse_poll(void)
 {
-    uint32_t mraw = contrlr_pad_read(1);
+    uint32_t mraw = pad_read(1);
     if ((mraw >> 28) != CONTRLR_TYPE_MOUSE)
         return;
 
@@ -1329,7 +1366,7 @@ void I_ProcessKeyEvents(void)
 #ifdef DEV_TIC_PROFILE
     uint64_t _tp = itu_ticks();
 #endif
-    uint32_t raw = contrlr_pad_read(0);
+    uint32_t raw = pad_read(0);
 #ifdef DEV_TIC_PROFILE
     g_rpa_pad += (uint32_t)(itu_ticks() - _tp);
     g_rpa_pad_calls++;

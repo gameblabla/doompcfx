@@ -12,6 +12,9 @@ extern volatile uint32_t g_ms_irq;
 /* Install the interval-timer IRQ and start the ms clock. Call once at startup. */
 void pcfx_time_init(void);
 
+/* Call in every loop that waits for the clock: restarts it if it has stopped. */
+void pcfx_clock_check(void);
+
 /* Real wall-clock milliseconds from the IRQ timer. Never loses time when the
  * frame loop runs slower than the field rate. */
 uint64_t timer_ms_real(void);

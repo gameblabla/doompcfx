@@ -68,6 +68,7 @@
 #include "global_data.h"
 
 #include "bench_mark.h"
+#include "pcfx_time.h"     /* pcfx_clock_check */
 #include "pcfx_present.h"  /* service a deferred page flip while waiting for tics */
 
 
@@ -143,6 +144,7 @@ void TryRunTics (void)
             /* Tic-bound frame: the wait is idle anyway — service the previous
              * frame's deferred page flip the moment its raster window opens. */
             pcfx_present_tick();
+            pcfx_clock_check();     /* a stopped clock would hold us here for good */
             if (I_GetTime() - entertime > 10)
             {
                 M_Ticker();

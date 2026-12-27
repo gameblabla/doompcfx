@@ -30,6 +30,7 @@
 #include "pcfx_kram.h"
 #include "pcfx_boot.h"
 #include "pcfx_time.h"   /* video_wait_vsync() -- see bar_kram_guard() */
+#include "pcfx_present.h" /* pcfx_present_fatal */
 #include "buildid.h"     /* generated per build (Makefile): PCFX_BUILD_ID */
 #ifndef PCFX_BUILD_ID    /* editor tooling / stale generated dir fallback */
 #define PCFX_BUILD_ID "UNSTAMPED"
@@ -574,6 +575,7 @@ static void fatal_panel_draw(const char *message)
 
 void pcfx_fatal_blink(const char *message)
 {
+    pcfx_present_fatal();
     s_base = pcfx_fb_display_base();
     fatal_panel_draw(message);
 

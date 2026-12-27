@@ -48,9 +48,10 @@ _pcfx_timer_irq:
 	st.w	r10, 0[sp]
 	st.w	r11, 4[sp]
 
-	/* timer_ack_irq(): clear the expiry flag (bit 2) in the control port. */
-	in.h	0xF00[r0], r10
-	andi	~4, r10, r10
+	/* Clear the expiry flag (bit 2) and state the two enables again.  Not read, modify,
+	 * write: one bad read would write the enables back as 0, and with the clock the
+	 * game stands still for good.  This runs 1000 times a second. */
+	mov	3, r10
 	out.h	r10, 0xF00[r0]
 
 	/* tick_ms(): g_ms_irq++.  It is volatile, so load and store it for real. */

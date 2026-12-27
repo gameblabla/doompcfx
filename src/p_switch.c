@@ -166,7 +166,8 @@ static void P_StartButton
       return;
     }
 
-  I_Error("P_StartButton: no button slots left!");
+  /* No slot (there are only MAXPLAYERS*4 = 4): the switch works, its picture just does
+   * not flip back.  Was an I_Error. */
 }
 
 //

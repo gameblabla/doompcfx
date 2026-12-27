@@ -497,10 +497,16 @@ static uint8_t music_track_for(int handle)
     return song_track[song];
 }
 
-/* Called once per frame from I_StartFrame: (re)issues CD-DA once loads settle. */
+/* Called once per frame from I_StartFrame: (re)issues CD-DA once loads settle.
+ *
+ * With interrupts off: the library holds the timer's interrupt enable down during a
+ * drive command, by read, modify, write.  An interrupt taken late, behind that write,
+ * would set the enable again (platform/pcfx_timer_irq.S) in the middle of the command. */
 void pcfx_cdda_pump(void)
 {
+    uint32_t psw = pcfx_irq_save();
     eris_cdda_music_pump();
+    pcfx_irq_restore(psw);
 }
 
 /* Silence CD-DA ahead of a burst of CD->KRAM transfers, and keep it silent.
@@ -519,7 +525,9 @@ void pcfx_cdda_pump(void)
  * anything or risk leaving the score off. */
 void pcfx_cdda_mute_for_dma(void)
 {
+    uint32_t psw = pcfx_irq_save();     /* as in pcfx_cdda_pump */
     eris_cdda_music_pause();
+    pcfx_irq_restore(psw);
 }
 
 void pcfx_cdda_play_track(int track)
@@ -529,7 +537,9 @@ void pcfx_cdda_play_track(int track)
 
 void pcfx_cdda_stop(void)
 {
+    uint32_t psw = pcfx_irq_save();     /* as in pcfx_cdda_pump */
     eris_cdda_music_stop();
+    pcfx_irq_restore(psw);
 }
 
 /* Doom's music volume is 0..15; KING's CD-DA level is 0..63. */
@@ -543,7 +553,7 @@ void I_SetMusicVolume(int volume)
 void I_PauseSong(int handle)
 {
     (void)handle;
-    eris_cdda_music_pause();
+    pcfx_cdda_mute_for_dma();
 }
 
 void I_ResumeSong(int handle)
@@ -560,5 +570,5 @@ void I_PlaySong(int handle, int looping)
 void I_StopSong(int handle)
 {
     (void)handle;
-    eris_cdda_music_stop();
+    pcfx_cdda_stop();
 }

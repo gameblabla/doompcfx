@@ -10,6 +10,8 @@
 
 #include "pcfx.h"
 #include "pcfx_time.h"
+#include "doomtype.h"
+#include "lprintf.h"          /* I_Error */
 
 #include <pcfx/tetsu.h>
 #include <pcfx/v810.h>       /* irq_set_mask/level/handler, irq_enable */
@@ -54,9 +56,29 @@ volatile uint32_t g_ms_irq = 0;         /* milliseconds since pcfx_time_init */
  * The asm version needs two scratch registers and 56 bytes. */
 extern void pcfx_timer_irq(void);
 
-void pcfx_time_init(void)
+extern void pcfx_nmi_entry(void), pcfx_div0_entry(void), pcfx_crash_entry(void);
+volatile uint32_t g_pcfx_nmi_count;     /* NMIs taken and ignored             */
+volatile uint32_t g_pcfx_div0_pc;       /* the last division by zero, 0: none */
+uint32_t g_pcfx_clock_restarts;         /* see pcfx_clock_check               */
+
+/* The BIOS's RAM jumps for CPU exceptions lie behind the interrupt levels':
+ * irq_set_raw_handler's address is 0x7FE0 - (level - 7) * 4. */
+static void pcfx_fault_init(void)
 {
-    g_ms_irq = 0;
+    irq_set_raw_handler(2, pcfx_nmi_entry);      /* 0x7FF4: NMI                  */
+    irq_set_raw_handler(4, pcfx_div0_entry);     /* 0x7FEC: division by zero     */
+    irq_set_raw_handler(3, pcfx_crash_entry);    /* 0x7FF0: floating point       */
+    irq_set_raw_handler(0, pcfx_crash_entry);    /* 0x7FFC: illegal instruction  */
+}
+
+void pcfx_crash(uint32_t ecr, uint32_t eipc, uint32_t lp, uint32_t sp)
+{
+    I_Error("CPU EXCEPTION %04x\nPC %08x LP %08x\nSP %08x",
+            (unsigned)(ecr & 0xFFFFu), (unsigned)eipc, (unsigned)lp, (unsigned)sp);
+}
+
+static void clock_start(void)
+{
     irq_set_mask(0x7F);                          /* mask every maskable source  */
     irq_set_raw_handler(0x9, pcfx_timer_irq);    /* level 9 = interval Timer     */
     timer_init();
@@ -65,6 +87,31 @@ void pcfx_time_init(void)
     irq_set_mask(0x3F);                          /* enable Timer only (d6=0)      */
     irq_set_level(8);                            /* accept maskable levels >= 8   */
     irq_enable();
+}
+
+void pcfx_time_init(void)
+{
+    g_ms_irq = 0;
+    pcfx_fault_init();
+    clock_start();
+}
+
+/* For loops that wait for the clock or for the timer interrupt's work.  If the clock
+ * has stood still for 16384 calls (over 10 ms at the shortest loop there is; a tick is
+ * 1 ms) the interval timer or its interrupt has been lost: set both up again. */
+void pcfx_clock_check(void)
+{
+    static uint32_t last, calls;
+    uint32_t now = g_ms_irq;
+
+    if (now != last) {
+        last = now;
+        calls = 0;
+    } else if (++calls >= 16384u) {
+        calls = 0;
+        g_pcfx_clock_restarts++;
+        clock_start();
+    }
 }
 
 uint64_t timer_ms_real(void)

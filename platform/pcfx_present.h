@@ -41,6 +41,9 @@ void pcfx_present_poll(void);
  * frame when it rendered faster than the raster reached a window. */
 void pcfx_present_flush(void);
 
+/* Show the buffer pcfx_fb_display_base() names, for the fatal error panel. */
+void pcfx_present_fatal(void);
+
 /* The per-site gate. */
 static inline void pcfx_present_tick(void)
 {
