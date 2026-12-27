@@ -64,6 +64,15 @@ PCFX_SDA  ?= 0
 OPT       ?= -O2
 RENDER_OPT  ?= -O2 -fstrict-aliasing -fno-unroll-loops
 COLD_OPT  ?= -Oz
+# Compilers before v810-llvm-pcfx e6a06b6 inline far more (they do not know the option
+# probed here) and give other function sizes than platform/icache.ld was trained on:
+# its alignment gaps then grow by some 50 KiB and the image does not fit in RAM. Give
+# them the newer inlining limit and link without the layout (ICACHE_LD below).
+OLD_INLINER := $(shell $(CC) -mllvm -v810-inline-penalty=125 -x c -c /dev/null -o /dev/null 2>/dev/null || echo 1)
+ifeq ($(OLD_INLINER),1)
+$(warning older V810 LLVM: building without the icache layout, expect a slower game)
+INLINE_OPT := -mllvm -inline-threshold=100
+endif
 # Strict aliasing (renderer only) keeps globals in registers across pixel/table stores;
 # do not add type-punned accesses to r_hotpath.c. Unrolling only costs icache.
 # -MMD -MP: emit .d header-dependency files so editing a header (pcfx.h, doomdef.h,
@@ -72,7 +81,7 @@ COLD_OPT  ?= -Oz
 # -DHAVE_GENERATED_LBAS once the CD-linker has emitted src/generated/lbas.h (the
 # sky's on-disc sector). The multi-pass `cd` target below links, regenerates the
 # header, then recompiles so the real LBA is baked into the RAINBOW loader.
-CFLAGS    := $(OPT) -fomit-frame-pointer -fno-builtin -ffunction-sections \
+CFLAGS    := $(OPT) $(INLINE_OPT) -fomit-frame-pointer -fno-builtin -ffunction-sections \
              -fdata-sections -std=gnu99 -w \
              -fno-strict-aliasing -fwrapv \
              -mllvm -v810-sda-threshold=$(PCFX_SDA) \
@@ -91,7 +100,9 @@ CFLAGS    := $(OPT) -fomit-frame-pointer -fno-builtin -ffunction-sections \
 # cold ones, so placement costs no RAM.  After changing hot code or compiler flags
 # run `make icache` and re-measure.  ICACHE_LD= links
 # without it.
-ICACHE_LD ?= platform/icache.ld
+# An older compiler (see OLD_INLINER) gets no layout unless ICACHE_LD is given, e.g.
+# after a `make icache` with that compiler.
+ICACHE_LD ?= $(if $(OLD_INLINER),,platform/icache.ld)
 LDSCRIPT  := $(OBJDIR)/doom.x
 LDFLAGS   := -L$(GFX_BUILD) \
              -L$(V810_SYSROOT)/lib \
