@@ -223,7 +223,7 @@ static inline void king_reg32(uint16_t reg, uint32_t val)
 { king_out_idx(reg); __asm__ volatile ("out.w %0, 0x604[r0]" : : "r"(val)); }
 
 /* Bulk helpers (cursor must already be set). */
-static inline void king_kram_stream(const uint16_t *src, int n)
+static inline void pcfx_kram_write_words(const uint16_t *src, int n)
 { for (int i = 0; i < n; i++) write_kram(src[i]); }
 
 static inline void king_kram_fill(uint16_t value, int n)

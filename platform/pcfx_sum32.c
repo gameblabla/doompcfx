@@ -5,7 +5,7 @@
  *
  * Out of line, not a static inline in the header: w_wad.c calls it from a dozen sites
  * and one copy of the loop is the difference between fitting the program image and not
- * (the ASSERT in platform/pcfx_hot.ld). Only ever reached at load time, so the call
+ * (the ASSERT in platform/pcfx_budget.ld). Only ever reached at load time, so the call
  * overhead is irrelevant next to the CD read it is checking. */
 #include "pcfx_sum32.h"
 

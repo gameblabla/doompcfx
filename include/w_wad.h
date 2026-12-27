@@ -72,7 +72,8 @@ int PUREFUNC W_LumpLength (int lump);
 int PUREFUNC W_NumLumps (void);
 
 // CPhipps - modified for 'new' lump locking
-const void* PUREFUNC W_CacheLumpNum (int lump);
+/* not PUREFUNC: it loads and caches the lump */
+const void* W_CacheLumpNum (int lump);
 
 // CPhipps - convenience macros
 #define W_CacheLumpName(name) W_CacheLumpNum(W_GetNumForName(name))

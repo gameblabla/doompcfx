@@ -26,7 +26,7 @@ import json, os, re, subprocess, sys, bisect, csv
 ROOT = os.environ.get("PCFX_ROOT", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 EMU = os.environ.get("PCFX_EMU_ROOT", os.path.join(os.path.dirname(ROOT), "pcfxemu"))
 ELF = os.environ.get("PCFX_ELF", os.path.join(ROOT, "build", "doom_pcfx.elf"))
-NM = os.environ.get("V810_NM", "/opt/v810-gcc/bin/v810-nm")
+NM = os.environ.get("V810_NM", os.path.join(os.environ.get("V810_LLVM", os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../pcfx_toolchain/toolchain/v810-llvm")), "bin/llvm-nm"))
 TOOLS = os.path.join(ROOT, "tools")
 
 # --- KING register table (mirrors DEV72.H; see docs/pcfx-king-reference.md) ---

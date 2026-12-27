@@ -13,7 +13,7 @@ Usage:
 """
 import argparse, bisect, csv, subprocess, sys, os
 
-NM = os.environ.get("V810_NM", "/opt/v810-gcc/bin/v810-nm")
+NM = os.environ.get("V810_NM", os.path.join(os.environ.get("V810_LLVM", os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../pcfx_toolchain/toolchain/v810-llvm")), "bin/llvm-nm"))
 
 
 def load_symbols(elf):

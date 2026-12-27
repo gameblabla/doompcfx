@@ -32,20 +32,46 @@ static const char *device_root(int external)
     return external ? FILESYS_PATH_EXTERNAL : FILESYS_PATH_INTERNAL;
 }
 
-/* "<root>/<name>" -> dst. Paths here are short ("/SRAM/DOOMFX.SAV"), the
- * buffer is sized well past any name this port uses. */
+#define SAVE_DIR_NAME "DOOMFX"
+
+/* "<root>/<name>" or "<root>/DOOMFX/<name>" -> dst. Retail PC-FX BackupRAM
+ * requires a per-game parent directory in the volume root rather than loose
+ * top-level files. */
+static void fmt_path(char *dst, unsigned cap, int external, const char *sub, const char *name)
+{
+    const char *parts[5];
+    unsigned n = 0, i;
+
+    parts[0] = device_root(external);
+    parts[1] = sub ? "/" : 0;
+    parts[2] = sub;
+    parts[3] = name ? "/" : 0;
+    parts[4] = name;
+
+    for (i = 0; i < 5; i++)
+    {
+        const char *p = parts[i];
+        if (!p)
+            continue;
+        while (*p && n + 1 < cap)
+            dst[n++] = *p++;
+    }
+    dst[n] = 0;
+}
+
+static void build_dir(char *dst, unsigned cap, int external)
+{
+    fmt_path(dst, cap, external, SAVE_DIR_NAME, 0);
+}
+
+static void build_old_path(char *dst, unsigned cap, const char *name)
+{
+    fmt_path(dst, cap, fs_external, 0, name);
+}
+
 static void build_path(char *dst, unsigned cap, const char *name)
 {
-    const char *root = device_root(fs_external);
-    unsigned n = 0;
-
-    while (*root && n + 1 < cap)
-        dst[n++] = *root++;
-    if (n + 1 < cap)
-        dst[n++] = '/';
-    while (*name && n + 1 < cap)
-        dst[n++] = *name++;
-    dst[n] = 0;
+    fmt_path(dst, cap, fs_external, SAVE_DIR_NAME, name);
 }
 
 int PCFX_SaveInit(void)
@@ -113,6 +139,24 @@ int PCFX_SaveLoad(const char *name, void *dst, unsigned cap)
     build_path(path, sizeof path, name);
 
     rc = filesys_load_file(path, dst, cap, &got);
+    if (rc == FILESYS_ERR_NOT_FOUND || rc == FILESYS_ERR_PATH_UNAVAILABLE)
+    {
+        char oldp[40];
+        build_old_path(oldp, sizeof oldp, name);
+        rc = filesys_load_file(oldp, dst, cap, &got);
+        if (rc >= 0 && got > 0)
+        {
+            char dir[40];
+            int mrc;
+            build_dir(dir, sizeof dir, fs_external);
+            mrc = filesys_mkdir(dir);
+            if ((mrc >= 0 || mrc == FILESYS_ERR_ALREADY_EXISTS) &&
+                filesys_save_file(path, dst, got) >= 0)
+            {
+                filesys_remove(oldp);
+            }
+        }
+    }
     if (rc < 0)
         return rc;
 
@@ -121,11 +165,17 @@ int PCFX_SaveLoad(const char *name, void *dst, unsigned cap)
 
 int PCFX_SaveStore(const char *name, const void *src, unsigned len)
 {
+    char dir[40];
     char path[40];
     int rc;
 
     rc = PCFX_SaveInit();
     if (rc < 0)
+        return rc;
+
+    build_dir(dir, sizeof dir, fs_external);
+    rc = filesys_mkdir(dir);
+    if (rc < 0 && rc != FILESYS_ERR_ALREADY_EXISTS)
         return rc;
 
     build_path(path, sizeof path, name);

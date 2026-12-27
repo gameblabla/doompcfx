@@ -84,7 +84,7 @@
  *
  * Every mechanism that yields meaningful .rodata/.text pays for it in the 1 KiB
  * instruction cache: shrinking anything relocates the cold render callers that the
- * placed hot drawers in platform/pcfx_hot.ld were tuned against, and a full re-sweep of
+ * placed hot drawers in platform/icache.ld were tuned against, and a full re-sweep of
  * the five hot slots recovered only part of the loss. The cache the heap would have
  * bought is not worth it either -- see R_LitFlatLevelInit. */
 #if defined(DEV_CD_MATRIX)

@@ -10,8 +10,8 @@ Usage:
 """
 import argparse, bisect, csv, re, subprocess, sys, os
 
-OBJDUMP = os.environ.get("V810_OBJDUMP", "/opt/v810-gcc/bin/v810-objdump")
-NM = os.environ.get("V810_NM", "/opt/v810-gcc/bin/v810-nm")
+OBJDUMP = os.environ.get("V810_OBJDUMP", os.path.join(os.environ.get("V810_LLVM", os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../pcfx_toolchain/toolchain/v810-llvm")), "bin/llvm-objdump"))
+NM = os.environ.get("V810_NM", os.path.join(os.environ.get("V810_LLVM", os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../pcfx_toolchain/toolchain/v810-llvm")), "bin/llvm-nm"))
 BSHIFT = 5  # must match v810_profile.h V810_PROF_BSHIFT (32-byte buckets)
 
 

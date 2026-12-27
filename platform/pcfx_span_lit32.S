@@ -9,7 +9,7 @@
  * doubled 8-bit palette index per logical pixel directly to KRAM.  Registers
  * r6..r14 are caller-saved in the v810-gcc ABI, so no stack frame is needed.
  */
-	.section .pcfx_spanhot,"ax"
+	.section .text._pcfx_span_lit32,"ax"
 	.global	_pcfx_span_lit32
 	.type	_pcfx_span_lit32, @function
 
@@ -108,11 +108,6 @@ _pcfx_span_lit32:
 
 9:	jmp	[lp]
 	.size	_pcfx_span_lit32, .-_pcfx_span_lit32
-	.text
-	/* Preserve the ordinary .text addresses measured for the wall dispatcher.
-	 * The live span kernel moved into .pcfx_spanhot; this same-size inert slot
-	 * prevents that move from perturbing unrelated direct-mapped-cache layout. */
-	.space	0xcc
 
 /* Pre-lit 64-row wall-column kernel.
  *
@@ -124,7 +119,7 @@ _pcfx_span_lit32:
  * vertically-scaled source addresses before loading them so the external-RAM
  * latency is not immediately consumed, then submit the words directly through
  * KING's current column cursor. COLBITS is 25 and the page wraps at 64 rows. */
-	.section .pcfx_columnhot,"ax"
+	.section .text._pcfx_column_lit64,"ax"
 	.global	_pcfx_column_lit64
 	.type	_pcfx_column_lit64, @function
 	.macro	pcfx_wall4
@@ -189,10 +184,6 @@ _pcfx_column_lit64:
 39:
 	jmp	[lp]
 	.size	_pcfx_column_lit64, .-_pcfx_column_lit64
-	.text
-	/* Preserve all ordinary .text addresses while the live leaf occupies an
-	 * existing hole in the shaped renderer section. */
-	.space	0xcc
 
 /* Bake one dense 64-texel wall column into final doubled palette words.
  *
@@ -204,6 +195,7 @@ _pcfx_column_lit64:
  * texel.  Read four packed source bytes at once, issue their four colormap
  * loads together, then write four adjacent results.  The exact same final
  * words are produced with far fewer 2 KiB page changes. */
+	.section .text._pcfx_bake_litwall64,"ax"
 	.global	_pcfx_bake_litwall64
 	.type	_pcfx_bake_litwall64, @function
 _pcfx_bake_litwall64:
@@ -257,7 +249,7 @@ _pcfx_bake_litwall64:
  * The scalar loop alternates among three external-DRAM pages for every texel.
  * Batch four source bytes and four colormap reads before writing the adjacent
  * destination bytes, matching the wall baker's page-friendly schedule. */
-	.section .pcfx_bakecold,"ax"
+	.section .text._pcfx_bake_litflat2048,"ax"
 	.global	_pcfx_bake_litflat2048
 	.type	_pcfx_bake_litflat2048, @function
 _pcfx_bake_litflat2048:
@@ -304,6 +296,7 @@ _pcfx_bake_litflat2048:
 
 /* Miss/record path: shade exactly like pcfx_span_lit32 while saving the final
  * doubled KRAM words contiguously for a future exact span replay. */
+	.section .text._pcfx_span_lit32_record,"ax"
 	.global	_pcfx_span_lit32_record
 	.type	_pcfx_span_lit32_record, @function
 _pcfx_span_lit32_record:
@@ -335,6 +328,7 @@ _pcfx_span_lit32_record:
 
 /* Hit/replay path: cached words are contiguous, so four external-RAM loads
  * share a page and no packed-coordinate extraction remains. */
+	.section .text._pcfx_span_cached16,"ax"
 	.global	_pcfx_span_cached16
 	.type	_pcfx_span_cached16, @function
 _pcfx_span_cached16:
@@ -370,6 +364,7 @@ _pcfx_span_cached16:
 /* Restore a vertical framebuffer interval from the row-major opaque background
  * cache.  The caller programs KING's write cursor for one-row increments and
  * passes the source stride in bytes (256 for the 128-word logical view). */
+	.section .text._pcfx_column_cached16,"ax"
 	.global	_pcfx_column_cached16
 	.type	_pcfx_column_cached16, @function
 _pcfx_column_cached16:
@@ -388,6 +383,7 @@ _pcfx_column_cached16:
 /* Snapshot a sequential KRAM run into external RAM.  king_kram_set_read() has
  * already programmed KRAMRA; select the shared data register once here instead
  * of repeating that out.h for every read as the general read_kram() helper must. */
+	.section .text._pcfx_kram_read_cached16,"ax"
 	.global	_pcfx_kram_read_cached16
 	.type	_pcfx_kram_read_cached16, @function
 _pcfx_kram_read_cached16:

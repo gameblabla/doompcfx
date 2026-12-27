@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read SERIAL_LOG render-profile counters from a pcfx-headless RAM dump."""
 
+import os
 import argparse
 import pathlib
 import struct
@@ -8,7 +9,7 @@ import subprocess
 import sys
 
 
-NM = "/opt/v810-gcc/bin/v810-nm"
+NM = os.environ.get("V810_NM", os.path.join(os.environ.get("V810_LLVM", os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../pcfx_toolchain/toolchain/v810-llvm")), "bin/llvm-nm"))
 # The interval timer is clocked at 1.4318 MHz and reloaded every 1 ms.
 # itu_ticks() accumulates one PCFX_TIMER_PERIOD-sized epoch per interrupt.
 TICKS_PER_MS = 1432.0

@@ -134,7 +134,7 @@ static inline void vdc_vram_seek(int chip, u16 addr)
         __asm__ volatile ("out.h %0, 0x500[r0]" : : "r"(2));
     }
 }
-static inline void vdc_vram_put(int chip, u16 v)
+static inline void pcfx_vram_put(int chip, u16 v)
 {
     if (chip == 0) __asm__ volatile ("out.h %0, 0x404[r0]" : : "r"((int)v));
     else           __asm__ volatile ("out.h %0, 0x504[r0]" : : "r"((int)v));
@@ -147,7 +147,7 @@ static void upload_cell(int chip, const u16 *pat, u16 pat_ofs, u16 cell_no)
         vdc_vram_seek(chip, vram_base + b * 128);
         const u16 *src = pat + pat_ofs + b * 64;
         for (int w = 0; w < 64; w++)
-            vdc_vram_put(chip, src[w]);
+            pcfx_vram_put(chip, src[w]);
     }
 }
 
@@ -324,16 +324,16 @@ void pcfx_weapon_present(void)
      * latch these completed sources together at their common VDW transition. */
     vdc_vram_seek(0, SATB_VRAM_ADDR);
     for (int i = 0; i < 64 * 4; i++)
-        vdc_vram_put(0, s_sat[i]);
+        pcfx_vram_put(0, s_sat[i]);
 
     vdc_vram_seek(1, SATB_VRAM_ADDR);
     for (int i = 0; i < 64; i++) {
-        vdc_vram_put(1, s_sat[i * 4 + 0]);
-        vdc_vram_put(1, s_sat[i * 4 + 1]);
-        vdc_vram_put(1, s_sat[i * 4 + 2]);
+        pcfx_vram_put(1, s_sat[i * 4 + 0]);
+        pcfx_vram_put(1, s_sat[i * 4 + 1]);
+        pcfx_vram_put(1, s_sat[i * 4 + 2]);
         u16 f3 = s_sat[i * 4 + 3];
         if (f3) f3 = SAT_FLAGS_VDC1;                     /* active entry -> VDC1 flags */
-        vdc_vram_put(1, f3);
+        pcfx_vram_put(1, f3);
     }
 
     /* This SAT is now the newest coherent pair. Unused slots stay parked but keep

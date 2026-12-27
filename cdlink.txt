@@ -1,0 +1,22 @@
+binary ./out.bin
+lbaheader src/generated/lbas.h
+# Track 01: short lead/audio-warning track, matching every retail/PC-FXGA
+# disc surveyed (Team Innocent, N-nyuu, Same Game FX) which puts a CD-DA
+# track ahead of the MODE1 data track. Data track becomes track 02.
+track1audio TRACK1.wav
+# CD-DA soundtrack: every .wav in 3DOMusic/ becomes an audio track (3..N,
+# right after the data track), and cdda_tracks.h maps each WAV stem to its
+# track number for i_sound_pcfx.c.
+cddadir 3DOMusic
+cddaheader src/generated/cdda_tracks.h
+name DOOM PCFX
+maker Claude
+makerid ANTH
+date 20260710
+country JP
+version 01
+append src/generated/pcfx_sky.bin
+append src/generated/pcfx_sfx.bin
+append src/generated/pcfx_cdassets.bin
+append src/generated/pcfx_iwad.bin
+append src/generated/pcfx_mappacks.bin

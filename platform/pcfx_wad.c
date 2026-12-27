@@ -9,6 +9,7 @@
 #include "pcfx_kram.h"
 #include "lprintf.h"
 #include <eris/cd.h>
+#include <pcfx/king.h>   /* king_set_kram_pages */
 #include <eris/cdda.h>   /* CD-DA music: a data read stops the drive's audio */
 
 #ifdef HAVE_GENERATED_LBAS

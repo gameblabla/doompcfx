@@ -78,7 +78,7 @@ static inline void vdc_vram_seek(int chip, u16 addr)
         __asm__ volatile ("out.h %0, 0x500[r0]" : : "r"(2));
     }
 }
-static inline void vdc_vram_put(int chip, u16 v)
+static inline void pcfx_vram_put(int chip, u16 v)
 {
     if (chip == 0) __asm__ volatile ("out.h %0, 0x404[r0]" : : "r"((int)v));
     else           __asm__ volatile ("out.h %0, 0x504[r0]" : : "r"((int)v));
@@ -224,8 +224,8 @@ void pcfx_text_hud_update(const unsigned char *strip)
                 cg0[y] = w01_0; cg0[8 + y] = w23_0;
                 cg1[y] = w01_1; cg1[8 + y] = w23_1;
             }
-            vdc_vram_seek(0, tile * 16); for (int i = 0; i < 16; i++) vdc_vram_put(0, cg0[i]);
-            vdc_vram_seek(1, tile * 16); for (int i = 0; i < 16; i++) vdc_vram_put(1, cg1[i]);
+            vdc_vram_seek(0, tile * 16); for (int i = 0; i < 16; i++) pcfx_vram_put(0, cg0[i]);
+            vdc_vram_seek(1, tile * 16); for (int i = 0; i < 16; i++) pcfx_vram_put(1, cg1[i]);
         }
     s_hud_shadow_valid = 1;
 }
@@ -278,11 +278,11 @@ void pcfx_text_flush(void)
 
     vdc_vram_seek(0, (u16)s_snap_first);
     for (int i = s_snap_first; i <= s_snap_last; i++)
-        vdc_vram_put(0, s_bat_snap[i]);
+        pcfx_vram_put(0, s_bat_snap[i]);
 
     vdc_vram_seek(1, (u16)s_snap_first);
     for (int i = s_snap_first; i <= s_snap_last; i++)
-        vdc_vram_put(1, (u16)(s_bat_snap[i] | VDC1_BANK));
+        pcfx_vram_put(1, (u16)(s_bat_snap[i] | VDC1_BANK));
 
     s_snap_first = BAT_CELLS;
     s_snap_last = 0;
@@ -311,7 +311,7 @@ void pcfx_text_init(void)
         const u16 *pat = chip == 0 ? pcfx_font_pat0 : pcfx_font_pat1;
         vdc_vram_seek(chip, FONT_TILE_BASE * 16);
         for (int i = 0; i < PCFX_FONT_NTILES * PCFX_FONT_TILE_WORDS; i++)
-            vdc_vram_put(chip, pat[i]);
+            pcfx_vram_put(chip, pat[i]);
     }
 
     pcfx_text_begin();     /* blank tilemap */

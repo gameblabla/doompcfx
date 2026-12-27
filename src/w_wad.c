@@ -1170,8 +1170,14 @@ void W_PrecacheReserve(int maplump)
 // 4, seconds of black loading screen). Loading them here instead puts them beside the
 // other boot statics at the bottom of the heap, so every transition sees ONE big
 // block. The boot pack already residents most of them; this closes the stragglers.
+// Off by default. W_CacheLumpNum used to be declared PUREFUNC, so GCC deleted the call
+// below (its result is unused) and this never preloaded anything in any shipped build.
+// Really doing it pins ~330 KiB, and the E1M6 asset pack no longer fits its arena.
 void W_PreloadStatics(void)
 {
+#ifndef PCFX_PRELOAD_STATICS
+    return;
+#endif
     int n = 0;
     for (int i = 0; i < w_numlumps; i++)
         if (lumptag[i] == PU_STATIC && !lumpcache[i] && LONG(w_dir[i].size) > 0)

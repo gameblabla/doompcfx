@@ -5,12 +5,28 @@
 # hooks). WAD: baked little-endian by tools/bake_wad.py into src/iwad and linked
 # straight into the program image (loaded to RAM at boot == "WAD in memory").
 #
-# Toolchain: /opt/v810-gcc (GCC 4.9.4 v810) + liberis + pcfx-cdlink.
+# Toolchain: V810 LLVM (clang + ld.lld, github.com/gameblabla/v810-llvm-pcfx) +
+# libgamefx + pcfx-cdlink. The v810-unknown-pcfx target keeps v810-gcc's calling
+# convention and "_" symbol prefix, so newlib and libgcc are still the GCC-built
+# ones -- but they must come from pcfx_toolchain's sysroot, NOT /opt/v810-gcc:
+# GNU as records 16-bit immediate relocations at instruction + 2, ld.lld patches
+# at instruction + 0. The stock archives link without an error and crash in the
+# first printf (tools/v810-gnu-relocs-for-lld.py made the converted copies).
 
-V810      ?= /opt/v810-gcc
-CC        := $(V810)/bin/v810-gcc
-LD        := $(V810)/bin/v810-ld
-OBJCOPY   := $(V810)/bin/v810-objcopy
+# All of it comes from https://github.com/gameblabla/pcfx_toolchain (see
+# README.md), expected beside this directory unless PCFX_TOOLKIT_ROOT says else.
+PCFX_TOOLKIT_ROOT ?= ../pcfx_toolchain
+V810_SYSROOT ?= $(PCFX_TOOLKIT_ROOT)/toolchain/v810-sysroot
+V810_LLVM ?= $(PCFX_TOOLKIT_ROOT)/toolchain/v810-llvm
+CC        := $(V810_LLVM)/bin/clang --target=v810-unknown-pcfx
+LD        := $(V810_LLVM)/bin/ld.lld
+OBJCOPY   := $(V810_LLVM)/bin/llvm-objcopy
+ifeq ($(wildcard $(V810_LLVM)/bin/clang),)
+$(error no V810 LLVM at $(V810_LLVM): run pcfx_toolchain/scripts/build-toolchain.sh --build or set V810_LLVM=...)
+endif
+ifeq ($(wildcard $(V810_SYSROOT)/lib/libc.a),)
+$(error no lld-converted newlib at $(V810_SYSROOT): run pcfx_toolchain/scripts/build-toolchain.sh or set V810_SYSROOT=...)
+endif
 # Vendored pcfx-cdlink, built from source in tools/pcfxtools. It adds
 # append/lbaheader (embeds non-RAM CD assets like the RAINBOW sky and emits
 # their LBAs) plus cddaheader/cddadir (converts the 3DOMusic WAVs to Red Book
@@ -23,14 +39,15 @@ TARGET    := doom_pcfx
 OBJDIR    := build
 CONVERTER_BASE := final_converter/doom_pcfx_port_base.dpf
 
-# libpcfx (successor to liberis, r20-safe SCSI + fast delays) is the platform
-# library now.  Keep it in-tree so projects which still need liberis are
-# unaffected; its include directory goes before the toolchain's so eris/cd.h
-# resolves to libpcfx rather than stale liberis headers.
-LIBPCFX   ?= ../libpcfx
+# libgamefx (fork of libpcfx: same headers, hardware fixes, inline register
+# access) is the platform library. It is compiled here, into $(OBJDIR), with this
+# Makefile's clang, so its own tree is never written to.
+LIBGAMEFX ?= $(PCFX_TOOLKIT_ROOT)/vendor/libgamefx
+GFX_BUILD := $(OBJDIR)/libgamefx
+GFX_LIB   := $(GFX_BUILD)/libgamefx.a
 INCLUDES  := -Iinclude -Iplatform -Isrc -Isrc/generated \
-             -I$(LIBPCFX)/include \
-             -I$(V810)/include -I$(V810)/v810/include
+             -I$(LIBGAMEFX)/include \
+             -isystem $(V810_SYSROOT)/include
 
 # Dense 32x64x8 wall/flat pages are optional at compile time. Setting this to 0
 # removes their metadata, caches and draw paths. The CD IWAD still carries the
@@ -38,18 +55,28 @@ INCLUDES  := -Iinclude -Iplatform -Isrc -Isrc/generated \
 PCFX_TEXTURE_PAGES ?= 1
 PCFX_TEXTURE_CPPFLAG := $(if $(filter 1,$(PCFX_TEXTURE_PAGES)),-DPCFX_TEXTURE_PAGES,)
 
-# -mv810: V810 (little-endian). -msda=0: no small-data area (BIOS reserves it).
-# -mno-prolog-function keeps ABI-correct save/restore code in each function and
-# avoids libgcc's high-frequency __save/__load trampoline calls. -w silences the
-# 20-year-old engine's warning storm (real issues are caught by link/run).
+# -v810-sda-threshold: globals up to this many bytes are gp-relative (= GCC -msda).
+# 0 = off: the image is too big, some references land out of the 16-bit range.
+# The loop-idiom passes would turn short clear/copy loops into memset/memcpy calls.
+# -fno-strict-aliasing -fwrapv: the engine type-puns and overflows signed fixed
+# point; GCC 4.9 happened to tolerate it. -w silences the engine's warning storm.
+PCFX_SDA  ?= 0
+OPT       ?= -O2
+RENDER_OPT  ?= -O2 -fstrict-aliasing -fno-unroll-loops
+COLD_OPT  ?= -Oz
+# Strict aliasing (renderer only) keeps globals in registers across pixel/table stores;
+# do not add type-punned accesses to r_hotpath.c. Unrolling only costs icache.
 # -MMD -MP: emit .d header-dependency files so editing a header (pcfx.h, doomdef.h,
 # ...) actually recompiles every .c that includes it. Without this, header edits
 # silently link stale objects.
 # -DHAVE_GENERATED_LBAS once the CD-linker has emitted src/generated/lbas.h (the
 # sky's on-disc sector). The multi-pass `cd` target below links, regenerates the
 # header, then recompiles so the real LBA is baked into the RAINBOW loader.
-CFLAGS    := -O2 -fomit-frame-pointer -fno-builtin -ffunction-sections \
-             -fdata-sections -std=gnu99 -mv810 -mno-prolog-function -msda=0 -w \
+CFLAGS    := $(OPT) -fomit-frame-pointer -fno-builtin -ffunction-sections \
+             -fdata-sections -std=gnu99 -w \
+             -fno-strict-aliasing -fwrapv \
+             -mllvm -v810-sda-threshold=$(PCFX_SDA) \
+             -mllvm -disable-loop-idiom-memset -mllvm -disable-loop-idiom-memcpy \
              -MMD -MP $(INCLUDES) \
              $(if $(wildcard src/generated/lbas.h),-DHAVE_GENERATED_LBAS,) \
              $(if $(wildcard src/generated/cdda_tracks.h),-DHAVE_CDDA_TRACKS,) \
@@ -57,38 +84,20 @@ CFLAGS    := -O2 -fomit-frame-pointer -fno-builtin -ffunction-sections \
 # EXTRA lets you pass e.g. EXTRA=-DDEV_WARP to boot straight into E1M1 (run
 # `make clean` when switching, since object CFLAGS aren't dependency-tracked).
 
-# Link with v810-ld directly: toolchain crt0.o first, default v810.x script
+# Link with ld.lld directly: libgamefx crt0.o first, its v810.x script
 # (load 0x8000, heap up to 2 MB), then --gc-sections to drop unused engine code.
-# These offsets are cache indices within the 1 KiB-aligned renderer section
-# (platform/pcfx_hot.ld keeps only their low 10 bits and auto-advances "."
-# to the next address with that cache index, so the section auto-shrinks/
-# grows as the routines' compiled sizes change -- no core_end padding knob
-# needed anymore). They are deliberately build knobs: after changing a hot
-# function, inspect the result with `make pcfx-hot-layout` and re-benchmark
-# candidate placements without editing C or the linker script.  The script
-# retains the measured defaults.
-# Re-measured 2026-07-27 on the E1M6 automove benchmark (see the per-slot
-# comments in platform/pcfx_hot.ld for what each index is avoiding).
-PCFX_HOT_RENDERSEG_OFFSET     ?= 0x200
-PCFX_HOT_SPAN_LIT_OFFSET      ?= 0xa40
-PCFX_HOT_COLUMN_LIT_OFFSET    ?= 0xafc
-PCFX_HOT_WALL_DISPATCH_OFFSET ?= 0xda0
-PCFX_HOT_SPAN32_OFFSET        ?= 0x1158
-PCFX_HOT_LAYOUT_LDFLAGS := \
-             --defsym=__pcfx_renderseg_offset=$(PCFX_HOT_RENDERSEG_OFFSET) \
-             --defsym=__pcfx_span_lit_offset=$(PCFX_HOT_SPAN_LIT_OFFSET) \
-             --defsym=__pcfx_column_lit_offset=$(PCFX_HOT_COLUMN_LIT_OFFSET) \
-             --defsym=__pcfx_walldispatch_offset=$(PCFX_HOT_WALL_DISPATCH_OFFSET) \
-             --defsym=__pcfx_span32_offset=$(PCFX_HOT_SPAN32_OFFSET)
-LDFLAGS   := -L$(LIBPCFX) \
-             -L$(V810)/lib -L$(V810)/v810/lib -L$(V810)/lib/gcc/v810/4.9.4 \
-             -T platform/pcfx_hot.ld \
-             $(PCFX_HOT_LAYOUT_LDFLAGS) \
-             $(V810)/v810/lib/crt0.o --gc-sections \
-             --undefined=_pcfx_r_subsector_layout_pad
-# crt0.o is byte-identical between liberis and libpcfx, so the toolchain copy is
-# kept. -lpcfx replaces all former liberis/lib7up facilities.
-LIBS      := -lpcfx -lc -lsim -lgcc
+# platform/icache.ld (generated, checked in) places the hot functions at chosen
+# offsets mod 1 KiB -- the V810's direct-mapped icache -- and fills the gaps with
+# cold ones, so placement costs no RAM.  After changing hot code or compiler flags
+# run `make icache` and re-measure.  ICACHE_LD= links
+# without it.
+ICACHE_LD ?= platform/icache.ld
+LDSCRIPT  := $(OBJDIR)/doom.x
+LDFLAGS   := -L$(GFX_BUILD) \
+             -L$(V810_SYSROOT)/lib \
+             -T $(LDSCRIPT) \
+             $(GFX_BUILD)/crt0.o --gc-sections
+LIBS      := -lgamefx -lc -lsim -lgcc
 
 # Generated VDC weapon-sprite tables (see the pcfx_weapons rule below). Listed
 # explicitly (not via wildcard) so a clean tree still links it before it exists.
@@ -97,7 +106,7 @@ WEP_C     := src/generated/pcfx_weapons.c
 FONT_C    := src/generated/pcfx_font.c
 CSRC      := $(sort $(wildcard src/*.c)) $(sort $(wildcard platform/*.c)) $(WEP_C) $(FONT_C)
 # Hand-written V810 assembly (e.g. the LZ4 depacker for CD-streamed assets).
-# libpcfx's DMA CD APIs preserve the ABI and are called directly.
+# libgamefx's DMA CD APIs preserve the ABI and are called directly.
 ASRC      := $(sort $(wildcard platform/*.S))
 OBJ       := $(patsubst %.c,$(OBJDIR)/%.o,$(CSRC)) $(patsubst %.S,$(OBJDIR)/%.o,$(ASRC))
 
@@ -108,34 +117,31 @@ OBJ       := $(patsubst %.c,$(OBJDIR)/%.o,$(CSRC)) $(patsubst %.S,$(OBJDIR)/%.o,
 # stack gap without reducing the viewport or reclaiming render/weapon caches.
 #
 # The sector-special thinkers and p_inter were added to this list to pay for the
-# CD-DA music code (libpcfx cdda.o + the track tables in i_sound_pcfx.c, ~1.3 KiB
+# CD-DA music code (libgamefx cdda.o + the track tables in i_sound_pcfx.c, ~1.3 KiB
 # of image). They fit the same rationale: a door, lift or pickup only runs code
 # while that thing is actually happening, so they are nowhere near the per-frame
-# cost of the renderer, and -Os on them keeps ZONE_SIZE_KB — and therefore the
+# cost of the renderer, and -Oz on them keeps ZONE_SIZE_KB — and therefore the
 # one-chunk map-pack arena that every E1 map depends on (src/z_zone.c) — untouched.
 #
-# Watch the margin here: .pcfx_renderseg is ALIGN(1024), so .text growth is not
-# priced smoothly. Crossing a 1 KiB boundary steps .rodata/.data/.bss up with it
-# and costs ~2 KiB of __end at once (the ASSERT in platform/pcfx_hot.ld is what
-# catches it). ~150 bytes of new .text can therefore blow a 700-byte margin —
-# check `v810-nm build/doom_pcfx.elf | grep __end` rather than guessing from
-# object sizes.
+# The ASSERT in platform/pcfx_budget.ld catches an overflow; check the margin with
+# `llvm-nm build/doom_pcfx.elf | grep __end` rather than guessing from object sizes.
 SIZE_OPT_OBJ := $(addprefix $(OBJDIR)/src/,\
                 am_map.o f_finale.o m_menu.o p_setup.o p_switch.o r_data.o wi_stuff.o \
                 p_ceilng.o p_doors.o p_floor.o p_genlin.o p_lights.o p_plats.o p_telept.o \
-                p_inter.o)
-$(SIZE_OPT_OBJ): CFLAGS += -Os
+                p_inter.o p_spec.o g_game.o)
+$(SIZE_OPT_OBJ): CFLAGS += $(COLD_OPT)
+$(OBJDIR)/src/r_hotpath.o: CFLAGS += $(RENDER_OPT)
 
 ELF       := $(OBJDIR)/$(TARGET).elf
 BIN       := $(TARGET).bin
 MAP       := $(OBJDIR)/$(TARGET).map
 
-.PHONY: all cd zip clean pcfx-hot-layout dbf dpf
+.PHONY: all cd zip clean icache dbf dpf
 all: cd
 
-pcfx-hot-layout:
-	@test -f $(ELF) || { echo "build $(ELF) first" >&2; exit 1; }
-	python3 tools/pcfx_hot_layout.py --elf $(ELF)
+# Retrain the instruction-cache layout (platform/icache.ld) for the current code.
+icache:
+	PCFX_TOOLKIT_ROOT=$(PCFX_TOOLKIT_ROOT) V810_LLVM=$(V810_LLVM) LIBGAMEFX=$(LIBGAMEFX) DOOM1WAD=$(DOOM1WAD) tools/train_icache.sh
 
 # --- Build identity stamp ----------------------------------------------------
 # Every hardware photo must be attributable to an exact build: two 2026-07-24
@@ -150,15 +156,16 @@ $(BUILDID_H): FORCE
 	@d=$$(git rev-parse --short=7 HEAD 2>/dev/null || echo NOGIT); \
 	git update-index -q --refresh 2>/dev/null; \
 	git diff-index --quiet HEAD -- 2>/dev/null || d="$${d}M"; \
-	l=$$(git -C ../libpcfx rev-parse --short=7 HEAD 2>/dev/null || echo NOGIT); \
-	git -C ../libpcfx update-index -q --refresh 2>/dev/null; \
-	git -C ../libpcfx diff-index --quiet HEAD -- 2>/dev/null || l="$${l}M"; \
+	l=$$(git -C $(LIBGAMEFX) rev-parse --short=7 HEAD 2>/dev/null || echo NOGIT); \
+	git -C $(LIBGAMEFX) update-index -q --refresh 2>/dev/null; \
+	git -C $(LIBGAMEFX) diff-index --quiet HEAD -- 2>/dev/null || l="$${l}M"; \
 	id=$$(printf '%s L%s %s' "$$d" "$$l" "$$(date +%d%H%M)" | tr 'a-z' 'A-Z'); \
 	printf '#define PCFX_BUILD_ID "%s"\n' "$$id" > $@.tmp; \
 	if ! cmp -s $@.tmp $@; then mv $@.tmp $@; else rm -f $@.tmp; fi
 
 $(OBJDIR)/platform/pcfx_boot.o: $(BUILDID_H)
 
+$(OBJDIR)/platform/pcfx_save.o: CFLAGS += $(COLD_OPT)
 $(OBJDIR)/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -200,7 +207,7 @@ else
 JAGUAR_MAP_ARGS :=
 JAGUAR_MAP_DEP  :=
 endif
-IWAD_SRC  ?= assets/newdoom1_1lev.wad
+IWAD_SRC  ?= $(DOOM1WAD)
 HUD_PWAD  := generated/hudfx.wad
 HUD_BAR   := assets/stbar.png
 TITLE_SRC := assets/doom256.png
@@ -396,7 +403,15 @@ $(OBJDIR)/platform/i_sound_pcfx.o: $(if $(wildcard $(CDDA_H)),$(CDDA_H),)
 $(CDLINK): tools/pcfxtools/pcfx-cdlink.c tools/pcfxtools/boot.h
 	$(MAKE) -C tools/pcfxtools
 
-$(ELF): $(OBJ) platform/pcfx_hot.ld
+$(GFX_LIB): $(wildcard $(LIBGAMEFX)/src/*) $(wildcard $(LIBGAMEFX)/include/*/*.h)
+	+$(MAKE) -f $(abspath $(LIBGAMEFX))/Makefile BUILD=$(abspath $(GFX_BUILD)) V810_LLVM=$(V810_LLVM) CFLAGS=-O2 EXTRA=
+
+$(LDSCRIPT): $(LIBGAMEFX)/ldscripts/v810.x platform/pcfx_budget.ld $(wildcard $(ICACHE_LD))
+	@mkdir -p $(dir $@)
+	sed '$(if $(wildcard $(ICACHE_LD)),s|^\([ \t]*\)\*(\.text)$$|\1INCLUDE $(ICACHE_LD)\n&|)' $< > $@
+	cat platform/pcfx_budget.ld >> $@
+
+$(ELF): $(OBJ) $(GFX_LIB) $(LDSCRIPT)
 	$(LD) $(LDFLAGS) $(OBJ) $(LIBS) -o $@ -Map $(MAP)
 
 $(BIN): $(ELF)
@@ -415,6 +430,7 @@ out.bin: $(BIN)
 # program's size and the LBA layout stays stable. cdlink caches the converted audio
 # by mtime, so pass 2 re-links the ~290 MB of tracks without re-decoding them.
 cd: out.bin cdlink.txt $(CDLINK) $(SKY_BIN) $(SFX_BIN) $(CDA_BIN) $(CDWAD_BIN) $(MAPPACK_BIN) $(CDDA_WAVS)
+	@mkdir -p $(CDDA_DIR)
 	$(CDLINK) cdlink.txt $(TARGET)
 	rm -f $(OBJDIR)/platform/i_system_pcfx.o $(OBJDIR)/platform/pcfx_cdasset.o $(OBJDIR)/platform/pcfx_wad.o $(OBJDIR)/platform/pcfx_mappack.o $(OBJDIR)/platform/i_sound_pcfx.o out.bin $(BIN)
 	$(MAKE) out.bin

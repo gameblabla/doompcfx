@@ -35,7 +35,7 @@
 
 //This is to keep the codesize under control.
 //This whole file needs to fit within IWRAM.
-#pragma GCC optimize ("Os")
+//clang ignores GCC optimize pragmas: the level is set per file in the Makefile.
 
 
 #ifdef HAVE_CONFIG_H
@@ -74,6 +74,25 @@
 #include "pcfx_weapon.h"  /* VDC hardware weapon sprites */
 #include "pcfx_weapons.h" /* generated weapon frame/cell/palette tables */
 #include "pcfx_present.h" /* pcfx_present_tick(): deferred flip poll between draw units */
+
+/* clang inlines single-caller statics whatever their size; past 1 KiB a hot
+ * function evicts itself from the direct-mapped icache.  Keep these apart. */
+#ifndef OUTLINE_SPANS
+#define OUTLINE_SPANS 1
+#endif
+#ifndef OUTLINE_BSP
+#define OUTLINE_BSP 0
+#endif
+#if OUTLINE_SPANS
+#define PCFX_OUTLINE_SPAN __attribute__((noinline))
+#else
+#define PCFX_OUTLINE_SPAN
+#endif
+#if OUTLINE_BSP
+#define PCFX_OUTLINE_BSP __attribute__((noinline))
+#else
+#define PCFX_OUTLINE_BSP
+#endif
 
 
 //#define static
@@ -875,9 +894,6 @@ static int R_LightNum(int lightlevel)
 //  be used. It has also been used with Wolfenstein 3D.
 //
 
-#pragma GCC push_options
-#pragma GCC optimize ("Ofast")
-
 #define COLEXTRABITS 9
 #define COLBITS (FRACBITS + COLEXTRABITS)
 
@@ -990,7 +1006,7 @@ static void R_DrawColumnPCFX(const draw_column_vars_t *dcvars,
 /* Dense pre-lit wall column. Each (page,column,colormap) entry contains final
  * doubled 16-bit palette words, removing both the dependent colormap load and
  * byte duplication from the direct-KRAM pixel loop. */
-static void R_DrawColumnPCFXLit(const draw_column_vars_t *dcvars,
+static __attribute__((noinline)) void R_DrawColumnPCFXLit(const draw_column_vars_t *dcvars,
                                 fixed_t yscale, fixed_t texturemid,
                                 const litwall_pixel_t *lit)
 {
@@ -1064,8 +1080,6 @@ static void R_DrawFuzzColumn (const draw_column_vars_t *dcvars)
         FB_put(fuzz);
     } while(--count);
 }
-
-#pragma GCC pop_options
 
 #ifdef PCFX_TEXTURE_PAGES
 /* Stationary-background replay records the exact screen intervals overwritten
@@ -1735,9 +1749,6 @@ static void R_DrawMasked(void)
 //  and the inner loop has to step in texture space u and v.
 //
 
-#pragma GCC push_options
-#pragma GCC optimize ("Ofast")
-
 inline static void R_DrawSpanPixel(unsigned short* dest, const byte* source, const lighttable_t* colormap, unsigned int position)
 {
     /* PC-FX: write straight into the KRAM span cursor (set by FB_span). `source`
@@ -1774,7 +1785,7 @@ inline static void R_DrawSpanPixel32(const byte* source,
 }
 
 #ifdef PCFX_SPAN32_C_REFERENCE
-static void R_DrawSpan32(unsigned int y, unsigned int x1, unsigned int x2,
+static PCFX_OUTLINE_SPAN void R_DrawSpan32(unsigned int y, unsigned int x1, unsigned int x2,
                          const draw_span_vars_t *dsvars)
 {
     rprof_sample();
@@ -1811,13 +1822,13 @@ static void R_DrawSpan32(unsigned int y, unsigned int x1, unsigned int x2,
 #endif /* PCFX_SPAN32_C_REFERENCE */
 #endif
 
-static void R_DrawSpan(unsigned int y, unsigned int x1, unsigned int x2, const draw_span_vars_t *dsvars)
+static PCFX_OUTLINE_SPAN void R_DrawSpan(unsigned int y, unsigned int x1, unsigned int x2, const draw_span_vars_t *dsvars)
 {
     rprof_sample();
     unsigned int count = (x2 - x1);
 
     const byte *source = dsvars->source;
-    const byte *colormap = dsvars->colormap;
+    const lighttable_t *colormap = dsvars->colormap;
 
     /* Aim the KRAM cursor at this span (auto-increments one word per pixel).
      * `dest` is retained only so the unrolled loop compiles; the store target is
@@ -1892,7 +1903,7 @@ unsigned short *g_pcfx_plane_record_dst;
 #endif
 #endif
 
-static void R_DrawSpanLit(unsigned int y, unsigned int x1, unsigned int x2,
+static PCFX_OUTLINE_SPAN void R_DrawSpanLit(unsigned int y, unsigned int x1, unsigned int x2,
                           unsigned int position, unsigned int step,
                           const byte* lit)
 {
@@ -1929,7 +1940,7 @@ static void R_DrawSpanLit(unsigned int y, unsigned int x1, unsigned int x2,
 }
 
 #ifdef PCFX_TEXTURE_PAGES
-static void R_DrawSpanLit32(unsigned int y, unsigned int x1, unsigned int x2,
+static PCFX_OUTLINE_SPAN void R_DrawSpanLit32(unsigned int y, unsigned int x1, unsigned int x2,
                             unsigned int position, unsigned int step,
                             const byte* lit)
 {
@@ -1957,8 +1968,6 @@ static void R_DrawSpanLit32(unsigned int y, unsigned int x1, unsigned int x2,
 }
 #endif
 #endif
-
-#pragma GCC pop_options
 
 #ifndef GBA
 /* Pre-lit dense wall-column cache. Up to 512 entries retain substantially more
@@ -2128,7 +2137,7 @@ R_BakeLitWallColumn(uint32_t key, unsigned set,
 }
 
 /* Deliberately NOT inlined into R_DrawSegTextureColumn.  The dispatcher is
- * placed by platform/pcfx_hot.ld into the seg loop's cache shadow, where only
+ * placed by platform/icache.ld into the seg loop's cache shadow, where only
  * 194 bytes are free of R_RenderSegLoop's 830-byte generated loop; inlining
  * this hash/tag-compare/replace body pushed the dispatcher to 0x166 bytes, so
  * 354 of them collided with the loop and the two evicted each other once per
@@ -2652,7 +2661,7 @@ static void R_FrameBgMaskedRecordEnd(void)
     frame_bg_mask_entry_active = false;
 }
 
-static __attribute__((noinline,optimize("Os"))) boolean
+static __attribute__((noinline,minsize)) boolean
 R_FrameBgMaskedReplay(const drawseg_t *ds, unsigned x)
 {
     if (!frame_bg_mask_replay || !planespan_cache_block ||
@@ -4070,14 +4079,11 @@ volatile int g_pcfx_defer_wall_prep
 /* Keep the legacy composer as cold compatibility code and, on PC-FX, as a
  * layout anchor for the ordinary renderer text.  The dense-only dispatcher
  * below has no reference or run-time branch to it. */
-static __attribute__((noinline,cold,used,section(".pcfx_wallcold"))) void
+static __attribute__((noinline,cold,unused)) void
 R_PrepareGenericSegTextureColumn(unsigned int texture, const texture_t *tex,
                                  int texcolumn, draw_column_vars_t *dcvars);
 
-/* The release dispatcher is kept at cache index 0x1a0.  Its compact 0x166-byte
- * body overlaps the seg loop's least-executed band; accepting return-block
- * refills is cheaper than evicting the hot loop head and backedge blocks. */
-static __attribute__((noinline,hot,section(".pcfx_walldispatch"))) void
+static __attribute__((noinline,hot)) void
 #ifdef PCFX_TEXTURE_PAGES
 R_DrawSegTextureColumn(segtexture_t *seg,
 #else
@@ -4179,7 +4185,7 @@ R_DrawSegTextureColumn(unsigned int texture, const texture_t* tex,
 #endif
 }
 
-static __attribute__((noinline,cold,used,section(".pcfx_wallcold"))) void
+static __attribute__((noinline,cold,unused)) void
 R_PrepareGenericSegTextureColumn(unsigned int texture, const texture_t *tex,
                                  int texcolumn, draw_column_vars_t *dcvars)
 {
@@ -4203,10 +4209,8 @@ R_PrepareGenericSegTextureColumn(unsigned int texture, const texture_t *tex,
 #define HEIGHTBITS 12
 #define HEIGHTUNIT (1<<HEIGHTBITS)
 
-/* This function's cache slot is controlled by PCFX_HOT_RENDERSEG_OFFSET in the
- * Makefile/linker script.  pcfx_hot_layout.py finds the generated backwards
- * branch, so placement no longer relies on stale hand-counted body offsets. */
-static __attribute__((noinline,hot,section(".pcfx_renderseg")))
+/* Placed, like every hot function, by platform/icache.ld (`make icache`). */
+static __attribute__((noinline,hot))
 void R_RenderSegLoop (int rw_x)
 {
     draw_column_vars_t dcvars;
@@ -4484,7 +4488,7 @@ static boolean R_CheckOpenings(const int start)
 // A wall segment will be drawn
 //  between start and stop pixels (inclusive).
 //
-static void R_StoreWallRange(const int start, const int stop)
+static PCFX_OUTLINE_BSP void R_StoreWallRange(const int start, const int stop)
 {
 #ifdef SERIAL_LOG
     g_rp_store_calls++;
@@ -5004,7 +5008,7 @@ R_ClipWallSegment(int first, int last, boolean solid)
 // and adds any visible pieces to the line list.
 //
 
-static void R_AddLine (const seg_t *line)
+static PCFX_OUTLINE_BSP void R_AddLine (const seg_t *line)
 {
 #ifdef SERIAL_LOG
     g_rp_addline_calls++;
@@ -5122,7 +5126,7 @@ static void R_AddLine (const seg_t *line)
 //
 // killough 1/31/98 -- made static, polished
 
-static void R_Subsector(int num)
+static PCFX_OUTLINE_BSP void R_Subsector(int num)
 {
     int         count;
     const seg_t       *line;
@@ -5172,16 +5176,6 @@ static void R_Subsector(int num)
         line++;
         curline = NULL; /* cph 2001/11/18 - must clear curline now we're done with it, so R_ColourMap doesn't try using it for other things */
     }
-}
-
-/* R_RenderSegLoop used to be inlined into R_Subsector.  Keep a
- * live-but-never-called pad equal to the removed code and section-packing
- * change so later hot functions and platform objects retain their proven link
- * addresses.  The linker keeps this symbol explicitly; it is never called. */
-void __attribute__((noinline,used,section(".text.R_Subsector_pad")))
-pcfx_r_subsector_layout_pad(void)
-{
-    __asm__ volatile (".space 0x5e6");
 }
 
 //
@@ -5328,7 +5322,7 @@ static boolean R_RenderBspSubsector(int bspnum)
 //performance profile.
 #define MAX_BSP_DEPTH 128
 
-static void R_RenderBSPNode(int bspnum)
+static PCFX_OUTLINE_BSP void R_RenderBSPNode(int bspnum)
 {
     int stack[MAX_BSP_DEPTH];
     int sp = 0;
@@ -5432,7 +5426,7 @@ static void R_ClearSprites(void)
 // At the end of each frame.
 //
 
-static void R_DrawPlanes (void)
+static PCFX_OUTLINE_BSP void R_DrawPlanes (void)
 {
 #ifdef DEV_FRAME_TRACE_COUNTS
     g_rp_n_visplanes = 0;
@@ -5923,7 +5917,7 @@ void P_RunThinkers (void)
                         P_SetMobjState(m, m->state->nextstate);
                 }
                 else
-                    P_MobjThinker(th);
+                    P_MobjThinker(m);
             }
             else
                 fn(th);

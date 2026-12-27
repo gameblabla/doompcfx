@@ -23,7 +23,7 @@
 
 	.global	_pcfx_timer_irq
 	.type	_pcfx_timer_irq, @function
-	.text
+	.section .text._pcfx_timer_irq,"ax"
 _pcfx_timer_irq:
 	add	-8, sp
 	st.w	r10, 0[sp]

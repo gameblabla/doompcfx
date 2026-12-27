@@ -28,12 +28,12 @@
  * stack frame.  The caller has already programmed KING's KRAM write cursor with
  * FB_span (auto-increments one word per write).
  *
- * The kernel is placed by platform/pcfx_hot.ld into a 1 KiB icache window that
- * R_MapPlane, its per-span caller, does not execute from: in ordinary .text the
- * two overlapped by ~290 bytes of executed code and evicted each other once per
+ * The kernel is placed by platform/icache.ld away from the icache lines of
+ * R_MapPlane, its per-span caller: unplaced, the
+ * two once overlapped by ~290 bytes of executed code and evicted each other once per
  * span (15.2k icache misses/frame between them).
  */
-	.section .pcfx_span32hot,"ax"
+	.section .text._pcfx_span32,"ax"
 	.global	_pcfx_span32
 	.type	_pcfx_span32, @function
 
