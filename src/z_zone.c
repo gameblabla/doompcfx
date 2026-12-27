@@ -64,10 +64,12 @@
  * zone size was tuned for — still fits its whole asset pack in ONE arena chunk
  * (w_narena == 1, w_pack_loaded == 1 in a headless E1M6 warp run), so no map falls to
  * the slow scattered path. Re-check that when changing this number. */
-/* Left at 1492 KB after a 2026-07-27 attempt to grow it. DO NOT repeat that attempt
- * without reading this first.
+/* 1520 KB since the renderer's tables moved to low RAM (platform/pcfx_low.h, 2026-12-27);
+ * that moves no code.  Before that it stayed at 1492 KB after a 2026-07-27 attempt to
+ * grow it by shrinking the image.  DO NOT repeat that without reading this first; the
+ * numbers are from the old renderer.
  *
- * The motivation was real: E1M6 has only ~320 KiB free at R_LitFlatLevelInit and needs
+ * The motivation was real: E1M6 has only ~320 KiB free at R_RenderCacheLevelInit and needs
  * to stay above a MEASURED ~199 KiB free-heap cliff (see RENDER_HEAP_FLOOR in
  * src/r_hotpath.c) where whole-frame time jumps 50 -> 71 ms. ~34 KiB of resident image
  * was successfully recovered -- packing state_t 28 -> 16 bytes and mobjinfo_t 92 -> 60
@@ -86,16 +88,16 @@
  * instruction cache: shrinking anything relocates the cold render callers that the
  * placed hot drawers in platform/icache.ld were tuned against, and a full re-sweep of
  * the five hot slots recovered only part of the loss. The cache the heap would have
- * bought is not worth it either -- see R_LitFlatLevelInit. */
+ * bought is not worth it either -- see R_RenderCacheLevelInit. */
 #if defined(DEV_CD_MATRIX)
 /* Matrix self-test build: the harness adds resident code/data and the game
  * never runs, so give the link back 32 KiB.  The zone is only borrowed as
  * raw read scratch (Z_DevScratch) and still dwarfs MTX_BYTES. */
-#define ZONE_SIZE_KB 1466
+#define ZONE_SIZE_KB 1494
 #elif defined(SERIAL_LOG)
-#define ZONE_SIZE_KB 1490
+#define ZONE_SIZE_KB 1518
 #else
-#define ZONE_SIZE_KB 1492
+#define ZONE_SIZE_KB 1520
 #endif
 const unsigned int maxHeapSize = (ZONE_SIZE_KB * 1024);
 

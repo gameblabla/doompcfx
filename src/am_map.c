@@ -73,7 +73,7 @@ static const int map_secret_after = 0;
  * horizontal pixels); using SCREENWIDTH*2 clipped the right half and shifted
  * the player/map centre offscreen. */
 static const int f_w = SCREENWIDTH;
-static const int f_h = SCREENHEIGHT-ST_SCALED_HEIGHT;// to allow runtime setting of width/height
+static const int f_h = VIEWROWS;// to allow runtime setting of width/height
 
 
 

@@ -37,10 +37,10 @@
 
 /* Status-bar tiles: 128 tiles (4 rows x 32 cols) at tile number 0x80.. (CG at VRAM
  * 0x800..0xFFF, just past the font CG and below the relocated weapon slot 0 at 0x1000).
- * They occupy the bottom PCFX_TEXT_HUD_ROWS cell rows. Unlike the font CG (static), the
+ * They occupy PCFX_TEXT_HUD_ROWS cell rows, above the overscan row. Unlike the font CG (static), the
  * HUD CG is re-uploaded when a widget changes (pcfx_text_hud_update). */
 #define HUD_TILE_BASE    0x80
-#define HUD_ROW0         (PCFX_TEXT_ROWS - PCFX_TEXT_HUD_ROWS)   /* first HUD cell row */
+#define HUD_ROW0         (PCFX_TEXT_ROWS - 1 - PCFX_TEXT_HUD_ROWS)  /* first HUD cell row; the last row is overscan */
 #define HUD_STRIP_W      256
 
 /* Persistent shadow tilemap (tile numbers); only changed intervals are flushed. */
@@ -154,7 +154,7 @@ static void build_remap(void)
     s_remap_ready = 1;
 }
 
-/* Stamp the BAT cells of the bottom PCFX_TEXT_HUD_ROWS rows with the HUD tiles. Called
+/* Stamp the BAT cells of the PCFX_TEXT_HUD_ROWS bar rows with the HUD tiles. Called
  * every frame the bar is visible (pcfx_text_begin clears the whole map first). */
 void pcfx_text_hud_place(void)
 {
@@ -182,7 +182,7 @@ void pcfx_text_prealloc(void)
                                 PU_STATIC, NULL);
 }
 
-void pcfx_text_hud_update(const unsigned char *strip)
+void pcfx_text_hud_update(const unsigned char *strip, const uint32_t *cells)
 {
     build_remap();
     pcfx_text_prealloc();
@@ -190,6 +190,8 @@ void pcfx_text_hud_update(const unsigned char *strip)
     for (int tr = 0; tr < PCFX_TEXT_HUD_ROWS; tr++)
         for (int tc = 0; tc < PCFX_TEXT_COLS; tc++) {
             int changed = !s_hud_shadow_valid;
+            if (!changed && !((cells[tr] >> tc) & 1u))
+                continue;
             for (int y = 0; y < 8 && !changed; y++) {
                 const u8 *src = strip + (tr * 8 + y) * HUD_STRIP_W + tc * 8;
                 const u8 *old = s_hud_shadow +

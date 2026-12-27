@@ -133,7 +133,8 @@ $(SIZE_OPT_OBJ): CFLAGS += $(COLD_OPT)
 $(OBJDIR)/src/r_hotpath.o: CFLAGS += $(RENDER_OPT)
 
 ELF       := $(OBJDIR)/$(TARGET).elf
-BIN       := $(TARGET).bin
+# (not $(TARGET).bin: that is the disc's data track, written by the CD link)
+BIN       := $(OBJDIR)/$(TARGET)_prog.bin
 MAP       := $(OBJDIR)/$(TARGET).map
 
 .PHONY: all cd zip clean icache dbf dpf
@@ -352,15 +353,23 @@ $(OBJDIR)/platform/i_sound_pcfx.o: $(SFX_H)
 # and DMA'd into KRAM at runtime (the HuC6271 only decodes CD-DMA'd KRAM data).
 SKY_H   := src/generated/pcfx_sky.h
 SKY_BIN := src/generated/pcfx_sky.bin
-RAINBOW_SCALE ?= auto
-RAINBOW_MAX_STRIP_BYTES ?= 0
-# Use -B on $(SKY_H) when changing the rate/guard without changing sources.
-$(SKY_H) $(SKY_BIN) &: tools/gen_pcfx_sky.py tools/gen_pcfx_rainbow_bg.py tools/gen_pcfx_sfx.py $(SFX_H) $(SFX_WAD) Makefile
+# Encoded at the finest quality that fits these. Use -B on $(SKY_H) after changing them.
+RAINBOW_MAX_BYTES ?= 16384
+RAINBOW_MAX_STRIP_BYTES ?= 2048
+$(SKY_H) $(SKY_BIN) &: tools/gen_pcfx_sky.py tools/rainbow_trellis.c tools/gen_pcfx_rainbow_bg.py tools/gen_pcfx_sfx.py $(SFX_H) $(SFX_WAD) Makefile
 	@mkdir -p src/generated
 	python3 tools/gen_pcfx_sky.py $(SFX_WAD) $(SKY_H) --sfx-header $(SFX_H) \
-	  --rainbow-scale $(RAINBOW_SCALE) --rainbow-max-strip-bytes $(RAINBOW_MAX_STRIP_BYTES)
+	  --max-bytes $(RAINBOW_MAX_BYTES) --max-strip-bytes $(RAINBOW_MAX_STRIP_BYTES)
 $(OBJDIR)/platform/i_system_pcfx.o: $(SKY_H)
 $(OBJDIR)/platform/i_sound_pcfx.o: $(SKY_H)
+$(OBJDIR)/platform/pcfx_timer_irq.o: $(SKY_H)
+
+# Second copies + checksums of the CD -> KRAM assets (sky, sounds, pictures).
+DUP_H   := src/generated/pcfx_dupinfo.h
+DUP_BIN := src/generated/pcfx_kramdup.bin
+$(DUP_H) $(DUP_BIN) &: tools/gen_pcfx_dupinfo.py tools/pcfx_sum32.py $(SKY_BIN) $(SFX_BIN) $(CDA_BIN) $(CDA_H) $(CDWAD_BIN) $(MAPPACK_BIN)
+	python3 tools/gen_pcfx_dupinfo.py $(SKY_BIN) $(SFX_BIN) $(CDA_BIN) $(CDA_H) $(CDWAD_BIN) $(MAPPACK_BIN) $(DUP_BIN) $(DUP_H)
+$(OBJDIR)/platform/i_system_pcfx.o $(OBJDIR)/platform/i_sound_pcfx.o $(OBJDIR)/platform/pcfx_cdasset.o $(OBJDIR)/src/w_wad.o: $(DUP_H)
 
 # VDC 256-colour weapon sprites: doom1.wad psprite frames -> PNGs (for
 # inspection) + generated pattern/palette/frame tables. Needs the full IWAD for
@@ -429,13 +438,25 @@ out.bin: $(BIN)
 # defines are byte constants in a lookup table either way, so this does not move the
 # program's size and the LBA layout stays stable. cdlink caches the converted audio
 # by mtime, so pass 2 re-links the ~290 MB of tracks without re-decoding them.
-cd: out.bin cdlink.txt $(CDLINK) $(SKY_BIN) $(SFX_BIN) $(CDA_BIN) $(CDWAD_BIN) $(MAPPACK_BIN) $(CDDA_WAVS)
+cd: out.bin cdlink.txt $(CDLINK) $(SKY_BIN) $(SFX_BIN) $(CDA_BIN) $(CDWAD_BIN) $(MAPPACK_BIN) $(DUP_BIN) $(CDDA_WAVS)
 	@mkdir -p $(CDDA_DIR)
 	$(CDLINK) cdlink.txt $(TARGET)
 	rm -f $(OBJDIR)/platform/i_system_pcfx.o $(OBJDIR)/platform/pcfx_cdasset.o $(OBJDIR)/platform/pcfx_wad.o $(OBJDIR)/platform/pcfx_mappack.o $(OBJDIR)/platform/i_sound_pcfx.o out.bin $(BIN)
 	$(MAKE) out.bin
+	cp src/generated/lbas.h $(OBJDIR)/lbas.pass1
 	$(CDLINK) cdlink.txt $(TARGET)
+	@cmp src/generated/lbas.h $(OBJDIR)/lbas.pass1 || \
+	  { echo "the program changed size between the link passes: run make again"; exit 1; }
 	@echo "built $(TARGET).cue / $(TARGET).bin  (program $$(stat -c%s $(BIN)) bytes, $(words $(CDDA_WAVS)) CD-DA tracks)"
+
+# DDP 2.00 fileset for a pressing plant.
+OPENDDP ?= openddp
+.PHONY: ddp
+ddp: cd
+	rm -rf $(OBJDIR)/ddp
+	mkdir -p $(OBJDIR)/ddp
+	$(OPENDDP) --no-postgap -c $(TARGET).cue $(OBJDIR)/ddp
+	$(OPENDDP) --info --verify $(OBJDIR)/ddp
 
 # Browser converter base. "dbf" is kept as the convenient/user-facing command;
 # the format consumed by final_converter/index.html is named .dpf.

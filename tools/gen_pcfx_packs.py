@@ -165,6 +165,11 @@ def main():
                       f'(WAD changed? regenerate manifest)')
                 warns += 1
             gfx.append((num, disc, len(disc), lz4))
+        if mapname == 'BOOT' and 'PCFXPAL' in by_name:   # bake_wad.py's converted palettes
+            num = by_name['PCFXPAL'][0]
+            if all(g[0] != num for g in gfx):
+                disc, lz4 = by_index[num][4:6]
+                gfx.append((num, disc, len(disc), lz4))
         packs.append((mapname, len(geo), geo + gfx))
     if warns:
         print(f'  {warns} name mismatch(es) — used the authoritative lump numbers')

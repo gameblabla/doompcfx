@@ -40,6 +40,84 @@ Additional cddaheader/cddadir support for Red Book audio tracks, 2026.
    seconds, INDEX 00/01 within the SAME file, not a synthesized PREGAP line. */
 #define DATA_PREGAP_SECTORS 150u
 
+/* Raw MODE 1 sectors (ECMA-130): sync, header, 2048 data bytes, EDC, 8 zero
+   bytes, P and Q parity. Retail discs and plants work in 2352-byte sectors; with
+   the real EDC/ECC in the image nothing has to be synthesised downstream. */
+static uint8_t  ecc_f[256], ecc_b[256];
+static uint32_t edc_t[256];
+
+static void ecc_tables(void)
+{
+    uint32_t i, j, r;
+    for(i = 0; i < 256; i++) {
+        j = (i << 1) ^ ((i & 0x80) ? 0x11D : 0);
+        ecc_f[i] = (uint8_t)j;
+        ecc_b[i ^ (j & 0xFF)] = (uint8_t)i;
+        for(r = i, j = 0; j < 8; j++) r = (r >> 1) ^ ((r & 1) ? 0xD8018001u : 0);
+        edc_t[i] = r;
+    }
+}
+
+static void ecc_block(const uint8_t *src, uint32_t majors, uint32_t minors,
+                      uint32_t mult, uint32_t inc, uint8_t *dst)
+{
+    uint32_t size = majors * minors, major, minor;
+    for(major = 0; major < majors; major++) {
+        uint32_t k = (major >> 1) * mult + (major & 1);
+        uint8_t a = 0, b = 0;
+        for(minor = 0; minor < minors; minor++) {
+            uint8_t t = src[k];
+            k += inc;
+            if(k >= size) k -= size;
+            a = ecc_f[a ^ t];
+            b ^= t;
+        }
+        a = ecc_b[ecc_f[a] ^ b];
+        dst[major] = a;
+        dst[major + majors] = a ^ b;
+    }
+}
+
+static uint8_t to_bcd(uint32_t v) { return (uint8_t)(((v / 10) << 4) | (v % 10)); }
+
+static void mode1_sector(const uint8_t *data, uint32_t lba, uint8_t *s)
+{
+    uint32_t a = lba + 150u, r = 0, i;
+    memset(s, 0, 2352);
+    memset(s + 1, 0xFF, 10);
+    s[12] = to_bcd(a / 4500u);
+    s[13] = to_bcd((a / 75u) % 60u);
+    s[14] = to_bcd(a % 75u);
+    s[15] = 1;
+    memcpy(s + 16, data, 2048);
+    for(i = 0; i < 2064; i++) r = (r >> 8) ^ edc_t[(r ^ s[i]) & 0xFF];
+    for(i = 0; i < 4; i++) s[2064 + i] = (uint8_t)(r >> (8 * i));
+    ecc_block(s + 12, 86, 24, 2, 86, s + 0x81C);
+    ecc_block(s + 12, 52, 43, 86, 88, s + 0x8C8);
+}
+
+/* Rewrite a 2048-byte-sector track as raw sectors; its first byte sits at lba. */
+static int make_track_raw(const char *path, uint32_t lba)
+{
+    char tmp[1024];
+    uint8_t in[2048], raw[2352];
+    FILE *a = fopen(path, "rb"), *b;
+    int ok = 1;
+    snprintf(tmp, sizeof(tmp), "%s.raw", path);
+    b = fopen(tmp, "wb");
+    if(!a || !b) { perror(path); if(a) fclose(a); if(b) fclose(b); return -1; }
+    ecc_tables();
+    while(ok && fread(in, 1, sizeof(in), a) == sizeof(in)) {
+        mode1_sector(in, lba++, raw);
+        ok = fwrite(raw, 1, sizeof(raw), b) == sizeof(raw);
+    }
+    if(ferror(a)) ok = 0;
+    fclose(a);
+    if(fclose(b) != 0) ok = 0;
+    if(!ok || rename(tmp, path) != 0) { perror(tmp); remove(tmp); return -1; }
+    return 0;
+}
+
 uint32_t le32(uint32_t i)
 {
     i = ntohl(i);
@@ -570,6 +648,8 @@ int main(int argc, char *argv[])
     char cddadir[512] = "\0";
     char track1audio[512] = "\0";
     int binblocks = 0;
+    uint32_t guard = 0, postgap = 0;   /* zero sectors at the data track's end */
+    int mode1raw = 0;                  /* MODE1/2352 instead of MODE1/2048     */
     CdFile files[MAX_APPEND_FILES + 1];
     int file_count = 0;
     int append_count = 0;
@@ -590,6 +670,12 @@ int main(int argc, char *argv[])
             }
             copy_field(files[1 + append_count].path, sizeof(files[1 + append_count].path), path);
             append_count++;
+        } else if(memcmp(tmpbuf, "guard ", 6) == 0) {
+            guard = (uint32_t)atoi(tmpbuf + 6);
+        } else if(memcmp(tmpbuf, "postgap ", 8) == 0) {
+            postgap = (uint32_t)atoi(tmpbuf + 8);
+        } else if(strcmp(tmpbuf, "mode1raw") == 0) {
+            mode1raw = 1;
         } else if(memcmp(tmpbuf, "lbaheader ", 10) == 0) {
             copy_field(lbaheader, sizeof(lbaheader), tmpbuf + 10);
         } else if(memcmp(tmpbuf, "cddaheader ", 11) == 0) {
@@ -744,7 +830,24 @@ int main(int argc, char *argv[])
         }
         total_sectors = MIN_DISC_SECTORS;
     }
-    fclose(out_fp);
+    /* guard, then the 2 s post-gap Yellow Book wants between a data track and
+       audio. Some plants overwrite a data track's last 150 sectors, or drop them:
+       here they only ever hit zeroes. */
+    if(write_zeroes(out_fp, (uint64_t)(guard + postgap) * SECTOR_SIZE) != 0) {
+        fclose(out_fp);
+        free(obinname);
+        return EXIT_FAILURE;
+    }
+    total_sectors += guard + postgap;
+    if(fclose(out_fp) != 0) {
+        perror(obinname);
+        free(obinname);
+        return EXIT_FAILURE;
+    }
+    if(mode1raw && make_track_raw(obinname, track1_sectors) != 0) {
+        free(obinname);
+        return EXIT_FAILURE;
+    }
 
     if(lbaheader[0]) {
         if(write_lba_header(lbaheader, files, file_count) != 0) {
@@ -802,13 +905,13 @@ int main(int argc, char *argv[])
         fprintf(fp, "  TRACK 01 AUDIO\n");
         fprintf(fp, "    INDEX 01 00:00:00\n");
         fprintf(fp, "FILE \"%s\" BINARY\n", obinname);
-        fprintf(fp, "  TRACK 02 MODE1/2048\n");
+        fprintf(fp, "  TRACK 02 MODE1/%s\n", mode1raw ? "2352" : "2048");
         fprintf(fp, "    INDEX 00 00:00:00\n");
         fprintf(fp, "    INDEX 01 00:02:00\n");
         first_cdda_track = 3;
     } else {
         fprintf(fp, "FILE \"%s\" BINARY\n", obinname);
-        fprintf(fp, "  TRACK 01 MODE1/2048\n");
+        fprintf(fp, "  TRACK 01 MODE1/%s\n", mode1raw ? "2352" : "2048");
         fprintf(fp, "    INDEX 01 00:00:00\n");
         first_cdda_track = 2;
     }

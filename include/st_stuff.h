@@ -45,12 +45,12 @@
 // proff 08/18/98: Changed for high-res
 #define ST_HEIGHT 32
 #define ST_WIDTH  320
-// PC-FX: status bar sits at the bottom of the full SCREENHEIGHT (was hardcoded
-// 160). This places the HUD widgets (numbers/face) on the bar, not mid-screen.
-#define ST_Y      (SCREENHEIGHT - ST_HEIGHT)
+// PC-FX: the status bar ends where the overscan border begins (doomdef.h).
+#define ST_Y      (SCREENHEIGHT - OVERSCAN - ST_HEIGHT)
+#define VIEWROWS  (ST_Y - VIEWTOP)      // lines of the 3D view and the automap
 #define ST_SCALED_HEIGHT ST_HEIGHT
 #define ST_SCALED_WIDTH  SCREENWIDTH
-#define ST_SCALED_Y      (SCREENHEIGHT - ST_SCALED_HEIGHT)
+#define ST_SCALED_Y      ST_Y
 
 
 //

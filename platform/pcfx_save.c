@@ -12,6 +12,7 @@
 
 #include "z_zone.h"
 #include "pcfx_save.h"
+#include "pcfx_low.h"
 
 /* BIOS scratch space for the filesystem dispatcher. Must stay allocated for
  * as long as filesystem calls may be made. filesys.h documents a >= 1024 byte
@@ -86,6 +87,7 @@ int PCFX_SaveInit(void)
      * (observed: BIOS error -22 on the second load after a level reload). A fresh
      * filesys_init before each access re-establishes that state so repeated
      * loads/saves keep working across level loads. */
+    pcfx_low_valid = 0;
     fs_init_rc = filesys_init(fs_heap, FS_HEAP_BYTES);
     fs_ready = (fs_init_rc >= 0);
 

@@ -643,9 +643,9 @@ void P_SetupLevel(int episode, int map, int playermask, skill_t skill)
     W_BeginGameplay();
 
     // Heap is now fully committed for this level; hand spare RAM to the optional
-    // pre-lit flat cache. It is purgeable under later texture-cache pressure;
-    // tight maps with no spare get no cache and keep the 2-load span drawer.
-    R_LitFlatLevelInit();
+    // stationary-background cache. It is purgeable under later texture-cache
+    // pressure; tight maps with no spare do without it.
+    R_RenderCacheLevelInit();
 }
 
 //

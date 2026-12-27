@@ -29,6 +29,8 @@
 #include "pcfx_time.h"    /* g_ms_irq: the IRQ ms clock voices are timed against */
 #include "pcfx_boot.h"    /* pcfx_boot_progress_tick: boot-bar nudge for this read */
 #include "pcfx_sfx.h"      /* generated: pcfx_sfx_meta[], counts (bank is on the CD) */
+#include "pcfx_dupinfo.h"  /* generated: PCFX_SFX_SUM */
+#include "pcfx_wad.h"      /* pcfx_cd_init */
 #include "pcfx_sky.h"      /* generated: sector-rounded sky/SFX overlap check */
 #include "i_system_e32.h" /* engine prototypes shared with the sound backend */
 
@@ -226,14 +228,12 @@ static void adpcm_reset(void)
 static void adpcm_load_bank(void)
 {
     if (PCFX_SFX_BANK_BYTES == 0) { g_adpcm_ready = 0; return; }
-    /* libpcfx's read now retries with a full SCSI bus reset between attempts
-     * (the recovery probe 027 proved works on marginal CD-R hardware), so this
-     * effectively always succeeds.  As a last-resort backstop, if it still
-     * fails, boot WITHOUT sound rather than fatal-blinking the console: a
+    /* Checked, and read from the disc's second copy when the first is bad. If
+     * both are, boot WITHOUT sound rather than fatal-blinking the console: a
      * silent game beats a bricked one, and every later I_StartSound already
      * bails on !g_adpcm_ready. */
     if (!pcfx_king_dma_cd_to_kram(SFX_LBA, PCFX_SFX_KRAM_BASE_WORD,
-                                  PCFX_SFX_BANK_BYTES)) {
+                                  PCFX_SFX_BANK_BYTES, PCFX_SFX_SUM)) {
         g_adpcm_ready = 0;
         return;
     }
@@ -247,12 +247,9 @@ static void adpcm_load_bank(void)
 
 void I_InitSound(void)
 {
-    /* This is the first SCSI/CD command the whole program issues, right after
-     * the BIOS hands off — normalize whatever bus/phase state the BIOS's own
-     * boot-loader read left behind rather than trusting it matches the idle
-     * state libpcfx's retry logic assumes. */
-    eris_cd_reset();
+    pcfx_cd_init();             /* the program's first commands to the drive */
     adpcm_reset();
+    pcfx_sky_preload();
     adpcm_load_bank();
     /* After the bank load: that DMA is a CD read, and this leaves the CD-DA
      * manager's read accounting in sync with the drive's actual state. */

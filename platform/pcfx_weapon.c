@@ -44,12 +44,13 @@
 #include "pcfx_present.h"   /* flush a deferred present before re-staging the SAT */
 #include "lz4_depack.h"     /* per-frame weapon pattern blocks are LZ4 (decoded on frame change) */
 #include "z_zone.h"         /* the decode scratch is boot-time PU_STATIC zone memory */
-/* Vertical display window for the VDCs: the FULL 240-line active area (vdispwid = 239).
+/* Vertical display window for the VDCs: lines 0..231, down to the last line of the
+ * status bar. Below it (overscan) nothing would cover the weapon.
  * The status bar now lives on the VDC BG-tile layer (platform/pcfx_text.c), so the VDC
- * must render the bottom 32 HUD lines too. The weapon is no longer hardware-clipped
+ * must render the 32 HUD lines too. The weapon is no longer hardware-clipped
  * above the HUD; instead the opaque HUD BG tiles (BG priority > sprite priority, set in
  * i_system_pcfx.c) cover any weapon pixels that reach the HUD region. */
-#define PCFX_WEP_VDISPWID 239
+#define PCFX_WEP_VDISPWID 231
 
 /* ------------------------------------------------------------ VRAM map ----- */
 /* Each cell = 16x64 sprite = 8 pattern slots (no, no+1..no+7; we use the even
@@ -77,8 +78,8 @@
  * when the BG pixel is transparent OR the sprite has priority). The BG is blank
  * (transparent) over the 3D scene, so the weapon shows there; the BG is the OPAQUE
  * status-bar tiles over the bottom 32 lines, so the HUD covers the weapon there. This
- * restores the old vdispwid=207 weapon clip now that the VDC window spans the full 240
- * lines for the HUD tiles. (Opaqueness is per-VDC-nibble, so HUD tile colours are
+ * restores the old vdispwid=207 weapon clip now that the VDC window spans
+ * the HUD tiles. (Opaqueness is per-VDC-nibble, so HUD tile colours are
  * remapped to have BOTH nibbles non-zero — see platform/pcfx_text.c build_remap.) */
 #define SAT_FLAGS_BASE  (0x2000)
 #define SAT_FLAGS_VDC0  (SAT_FLAGS_BASE | 0x0000)
@@ -102,6 +103,8 @@ static inline void tetsu_write_reg(int reg, u16 val)
 /* One shared SAT (x/y/pattern common to both chips; word3 flags differ). */
 static u16 s_sat[64 * 4];
 static int s_nsprites;
+static int s_sat_used = 64;     /* entries of s_sat that may not be parked  */
+static int s_vram_used = 64;    /* the same of the SATs in VRAM            */
 /* s_slot_fidx[slot] = frame add() requested for this slot this frame (-1 = the
  * slot is unused).  s_slot_bank is the bank encoded into this frame's RAM SAT;
  * s_active_bank is the bank named by the last SAT we published.  Each bank tracks
@@ -219,12 +222,13 @@ void pcfx_weapon_begin(void)
     s_slot_fidx[0] = s_slot_fidx[1] = -1;   /* no slot placed yet this frame */
     /* Park all 64 SAT entries offscreen (y=0 -> screen line -0x40, fully above
      * the display) so stale sprites never show. */
-    for (int i = 0; i < 64; i++) {
+    for (int i = 0; i < s_sat_used; i++) {
         s_sat[i * 4 + 0] = 0;
         s_sat[i * 4 + 1] = 0;
         s_sat[i * 4 + 2] = 0;
         s_sat[i * 4 + 3] = 0;
     }
+    s_sat_used = 0;
 }
 
 void pcfx_weapon_add(int slot, int fidx, int x_left, int y_top)
@@ -268,6 +272,7 @@ void pcfx_weapon_end(void)
     /* The assembled frame (SAT in RAM + any changed pattern data) is flushed to
      * the VDCs by pcfx_weapon_present(), which the presenter calls inside vblank.
      * Nothing here touches the hardware. */
+    s_sat_used = s_nsprites;
     s_ready = 1;
 }
 
@@ -322,12 +327,15 @@ void pcfx_weapon_present(void)
      * produces the brief purple/white weapon corruption.  Both chips instead
      * run repeated SATB DMA, armed once by pcfx_weapon_init(), and therefore
      * latch these completed sources together at their common VDW transition. */
+    const int n = s_sat_used > s_vram_used ? s_sat_used : s_vram_used;
+    s_vram_used = s_sat_used;           /* the entries behind these are parked */
+
     vdc_vram_seek(0, SATB_VRAM_ADDR);
-    for (int i = 0; i < 64 * 4; i++)
+    for (int i = 0; i < n * 4; i++)
         pcfx_vram_put(0, s_sat[i]);
 
     vdc_vram_seek(1, SATB_VRAM_ADDR);
-    for (int i = 0; i < 64; i++) {
+    for (int i = 0; i < n; i++) {
         pcfx_vram_put(1, s_sat[i * 4 + 0]);
         pcfx_vram_put(1, s_sat[i * 4 + 1]);
         pcfx_vram_put(1, s_sat[i * 4 + 2]);
@@ -372,7 +380,7 @@ static void vdc_init_chip(int chip)
     vdc_setreg(chip, VDC_REG_HDR, 0x041F);
     vdc_setreg(chip, VDC_REG_VPR, 0x1102);
     vdc_setreg(chip, VDC_REG_VDR, PCFX_WEP_VDISPWID);
-    vdc_setreg(chip, VDC_REG_VCR, 0x0002);
+    vdc_setreg(chip, VDC_REG_VCR, 0x0002 + 239 - PCFX_WEP_VDISPWID);   /* 262 lines */
 
     vdc_set_scroll(chip, 0, 0);
 }

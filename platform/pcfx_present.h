@@ -1,49 +1,38 @@
-/* pcfx_present.h — deferred (poll-serviced) presentation for gameplay frames.
+/* pcfx_present.h -- deferred presentation of gameplay frames.
  *
- * With the triple-buffered gameplay presenter, I_FinishUpdate_e32 no longer
- * spins for the raster: it records the finished frame as PENDING and returns,
- * and the flip + RAINBOW re-arm + VDC weapon/text uploads are executed by
- * pcfx_present_poll() from cheap main-thread call sites (tic wait loop, render
- * phase boundaries) whenever the Tetsu raster happens to be inside the safe
- * window. This removes both per-frame field locks (the present-vsync wait and
- * the re-arm spin — see MICRO-OPT-NEXT-STEPS.md "two field locks") without
- * giving up the hardware sky.
+ * I_FinishUpdate_e32 does not wait for the raster: it leaves the finished frame in
+ * g_pcfx_flip and returns.  The 1 kHz timer interrupt (platform/pcfx_timer_irq.S)
+ * makes the flip, with the sky pan that belongs to it, in the next vertical blanking:
+ * the 22 lines are 1.4 ms, so a tick always falls into them.  (The main thread, which
+ * did this before, only looked between lists of runs and could miss a field.)
  *
- * THREADING/HARDWARE CONTRACT: everything here runs on the main thread. Poll
- * sites must only be placed where no KING KRAM cursor run is open (the poll
- * changes the KING register latch, so a write_kram() stream interrupted by it
- * would land in the wrong register) and where no VDC VRAM stream is open.
- * Every drawer seeks its own cursor before streaming, so any point BETWEEN
- * drawn columns/spans/patches qualifies; the chosen sites are between whole
- * subsectors / visplanes / sprites / tics.
+ * What is too long for an interrupt is left to pcfx_present_tick() in the main
+ * thread: the VDC weapon and text uploads that follow the flip, and the palette.
+ * Its sites must not lie inside an open VDC VRAM stream or KRAM cursor run.
  */
 #ifndef PCFX_PRESENT_H
 #define PCFX_PRESENT_H
 
-/* Nonzero while a flip (+re-arm) is outstanding. Read by the inline gate below;
- * written only by platform/i_system_pcfx.c. */
-extern int g_pcfx_present_pend;
+#include <stdint.h>
 
-/* Nonzero while the RAINBOW sky is composited. Also read by the gate below,
- * because the sky needs servicing on a schedule the flip does not provide.
- *
- * The HuC6271 decodes exactly ONE frame per arm, so the layer must be re-armed
- * once per FIELD (60 Hz) or it is blank for the fields that were missed. The
- * gate used to be `g_pcfx_present_pend` alone, which meant the poll -- and so
- * the re-arm inside it -- ran once per PRESENTED FRAME. Gameplay does not
- * present at 60 Hz, so most fields were never armed and the sky was there for
- * some and gone for others: visible, but not all of it. Written only by
- * platform/i_system_pcfx.c. */
-extern int g_pcfx_rainbow_pend;
+/* The outstanding flip; the interrupt reads it by offset and clears pend. */
+typedef struct {
+    int pend;               /* set last */
+    int cg;                 /* BG0 CG base of the page */
+    int scroll;             /* BG0 y scroll */
+    int hscroll;            /* RAINBOW */
+} pcfx_flip_t;
+extern volatile pcfx_flip_t g_pcfx_flip;
+
+/* Nonzero while the weapon SAT and text that go with a flip are not in VRAM. */
+extern int g_pcfx_upload_pend;
 
 /* Nonzero while VCE palette entries are staged for a blanking-safe upload.
  * C6261 2.1.3 (5) warns that palette RAM writes during display put noise on
  * screen, so damage/pickup flashes must be serviced even without a page flip. */
 extern int g_pcfx_palette_pend;
 
-/* Execute any outstanding presentation step if the raster is in its window,
- * and re-arm the sky once per field. Cheap no-op when the raster is elsewhere:
- * one raster read plus a compare. */
+/* The main thread's part, as far as the raster allows it now. */
 void pcfx_present_poll(void);
 
 /* Block (bounded) until nothing is pending. Called before anything that must
@@ -52,10 +41,10 @@ void pcfx_present_poll(void);
  * frame when it rendered faster than the raster reached a window. */
 void pcfx_present_flush(void);
 
-/* The per-site gate: two loads + branch when nothing needs doing. */
+/* The per-site gate. */
 static inline void pcfx_present_tick(void)
 {
-    if (g_pcfx_present_pend | g_pcfx_rainbow_pend | g_pcfx_palette_pend)
+    if ((g_pcfx_upload_pend && !g_pcfx_flip.pend) | g_pcfx_palette_pend)
         pcfx_present_poll();
 }
 

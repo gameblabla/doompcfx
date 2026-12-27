@@ -9,7 +9,7 @@
 #define PCFX_MAPPACK_H
 
 /* Read `bytes` (rounded up to whole 2048-byte sectors by the CD hardware) from the
- * map-pack blob, starting `sector_off` sectors into it, into `buf`. */
-void pcfx_mappack_read(unsigned sector_off, void *buf, unsigned bytes);
+ * map-pack blob, starting `sector_off` sectors into it, into `buf`. 0 = the read failed. */
+int pcfx_mappack_read(unsigned sector_off, void *buf, unsigned bytes);
 
 #endif

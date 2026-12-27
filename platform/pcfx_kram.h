@@ -48,12 +48,13 @@
  * region below is placed wholly inside one bank, and why the BG microprogram
  * programs bank B (slots 8..15) as a mirror of bank A (king_video_init).
  *
- *   page 0: framebuffers 0/1 at words 0x00000/0x08000 (bank A), CD DMA scratch
- *           at 0x0F800 (bank A), framebuffer 2 at 0x20000 and the resident BG
- *           cache at 0x28000 (bank B) — see pcfx_fb_page_base().
- *           Bank A 0x10000..0x1FFFF and bank B 0x30000..0x3FFFF are FREE
- *           (64 KB each); they read as open bus only in 1-Mbit mode, where the
- *           Hudson map draws them as the dotted expansion half.
+ *   page 0: framebuffers 0/2 at words 0x00000/0x08000 (bank A), CD DMA scratch
+ *           at 0x0F800 (bank A), framebuffers 1/3 at 0x20000/0x28000 (bank B)
+ *           and the resident BG cache at 0x30000 (bank B) — see
+ *           pcfx_fb_page_base().  Bank A 0x10000..0x1FFFF and bank B
+ *           0x38000..0x3FFFF are FREE; the upper half of a bank reads as open
+ *           bus only in 1-Mbit mode, where the Hudson map draws it as the
+ *           dotted expansion half.
  *   page 1: the RAINBOW sky stream from word 0, then the ADPCM sample bank.
  *
  * king_set_kram_pages(scsi, bg, rainbow, adpcm) does the REG.0F routing; page-1
@@ -93,23 +94,29 @@
  * within-page 0x20000 bank-B address; REG.0F's SCP bit routes SCSI to page 1. */
 #define KRAM_CD_RAM_SCRATCH_WORD   0x80020000u
 #define KRAM_CD_RAM_SCRATCH_WORDS  0x00020000u
+/* eris_cd_read_hudson() uses its window as two halves, each one counted DMA; the count
+ * register holds at most 0x1FFFE bytes, so a half stays at 64 KiB. */
+#define KRAM_CD_HUDSON_WORDS       0x00010000u
 
-/* Number of gameplay framebuffers. Buffer 2 exists so the presenter can defer
- * the vsync page flip: frame N+1 renders into the third buffer while frame N
- * waits (pending) for the raster to reach the tear-safe window, instead of the
- * CPU spinning up to a whole field for it. See platform/pcfx_present.h. */
-#define KFB_NUM_BUFS    3
+/* Number of gameplay framebuffers. The presenter defers the vsync page flip:
+ * frame N+1 renders while frame N waits (pending) for the raster to reach the
+ * tear-safe window, instead of the CPU spinning up to a whole field for it (see
+ * platform/pcfx_present.h). Three buffers are enough for that. The fourth is
+ * for the K-BUS: KING's BG fetch holds only the bank it reads, so a pixel
+ * written to the OTHER bank costs 12 clk instead of ~16. With four buffers
+ * alternating between the banks, a frame is always drawn into the bank its
+ * predecessor is not in; three cannot do that. Never more than one frame waits,
+ * so the fourth adds no latency. */
+#define KFB_NUM_BUFS    4
 
-/* Fourth full-screen slot (page-0 words 0x28000..0x2FFFF = bank B offset
- * 0x8000..0xFFFF): resident background CACHE, never part of the flip rotation
+/* Full-screen slot behind the framebuffers (page-0 words 0x30000..0x37FFF =
+ * bank B): resident background CACHE, never part of the flip rotation
  * and never cleared. A CD full-screen asset (WIMAP0 / INTERPIC / TITLEPIC) is
  * DMA'd here ONCE and every later repaint is a fast KRAM->KRAM copy — the
  * intermission used to re-stream ~61 KB from the CD on every stage change.
- * Its previous home, 0x18000, is in the half that 1-Mbit mode leaves
- * unpopulated (see the map notes above): the cache never held data there,
- * which is why the 07-24 burn showed the intermission repainting stale
- * framebuffer content. Bank B keeps it valid in either mode. */
-#define KFB_BG_CACHE_BUF 3u
+ * It is in the half of the bank that needs 4-Mbit mode, which king_video_init
+ * sets first (the 07-24 burn, without it, repainted stale content from here). */
+#define KFB_BG_CACHE_BUF 4u
 
 
 /* ---- interrupt-atomic bulk CPU->KRAM bursts --------------------------------
@@ -139,13 +146,13 @@ void pcfx_kram_fill_guarded(uint32_t kram_word, uint16_t value, uint32_t words);
 /* KRAM word address of logical pixel (0,0) in the current render (back) page. */
 extern uint32_t g_pcfx_fb_base;
 
-/* KRAM word base of buffer 0..3 (three flip buffers + the BG cache slot).
- * NOT a linear array: buffers 0/1 are in bank A and buffers 2/3 in bank B, so
- * that no buffer straddles the bank boundary — see the map notes above. */
+/* KRAM word base of buffer 0..4 (four flip buffers + the BG cache slot).
+ * NOT a linear array: the flip buffers alternate between bank A and bank B
+ * (KFB_NUM_BUFS above), and none straddles the bank boundary. */
 static inline uint32_t pcfx_fb_page_base(int page)
 {
-    static const uint32_t base[4] = { 0x00000u, 0x08000u, 0x20000u, 0x28000u };
-    return base[page & 3] + KFB_Y_ROWS * KFB_ROW_WORDS + KFB_X_WORDS;
+    static const uint32_t base[5] = { 0x00000u, 0x20000u, 0x08000u, 0x28000u, 0x30000u };
+    return base[page] + KFB_Y_ROWS * KFB_ROW_WORDS + KFB_X_WORDS;
 }
 
 /* Inverse of pcfx_fb_page_base for the flip buffers: which buffer does a
@@ -153,13 +160,10 @@ static inline uint32_t pcfx_fb_page_base(int page)
  * division, which the non-linear layout broke.) */
 static inline unsigned pcfx_fb_buf_index(uint32_t base)
 {
-    if (base >= 0x28000u) return 3u;
-    if (base >= 0x20000u) return 2u;
-    if (base >= 0x08000u) return 1u;
-    return 0u;
+    return ((base >> 14) & 2u) | (base >> 17);
 }
 
-/* KRAM base of the currently DISPLAYED buffer (the one on screen). With three
+/* KRAM base of the currently DISPLAYED buffer (the one on screen). With several
  * gameplay buffers this can no longer be inferred from g_pcfx_fb_base; the
  * presenter tracks it explicitly (platform/i_system_pcfx.c). Used to draw a
  * loading indicator over the frozen on-screen frame during a level load, when
@@ -196,10 +200,11 @@ static inline void FB_puti(unsigned idx) { write_kram((unsigned short)(idx | (id
 /* CD -> KRAM (page 1) DMA via the KING SCSI engine (platform/i_system_pcfx.c).
  * Used to load the ADPCM SFX bank straight to KRAM at boot. `bytes` rounds up to
  * whole CD sectors. Returns 1 on success, 0 if every retry attempt failed. */
-int pcfx_king_dma_cd_to_kram(unsigned lba, unsigned kram_word, unsigned bytes);
+int pcfx_king_dma_cd_to_kram(unsigned lba, unsigned kram_word, unsigned bytes, unsigned sum);
 
 /* CD -> KRAM page 0 (framebuffer) DMA — the raw-title fast path (SCSI targets page 0).
  * `kram_word` is a within-page-0 word offset (a framebuffer buffer base). */
-void pcfx_king_dma_cd_to_fb(unsigned lba, unsigned kram_word, unsigned bytes);
+void pcfx_sky_preload(void);
+int pcfx_king_dma_cd_to_fb(unsigned lba, unsigned kram_word, unsigned bytes, unsigned sum);
 
 #endif /* PCFX_KRAM_H */

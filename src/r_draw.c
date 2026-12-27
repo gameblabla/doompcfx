@@ -81,7 +81,6 @@ void R_SetDefaultDrawColumnVars(draw_column_vars_t *dcvars)
 //  of a pixel to draw.
 //
 
-void R_SetupViewScaling(void);   /* r_hotpath.c: computes projection tables */
 extern short* negonearray;
 extern short* screenheightarray;
 
@@ -89,10 +88,6 @@ void R_InitBuffer()
 {
 	// Same with base row offset.
     drawvars.byte_topleft = _g->screens[0].data;
-
-    // PC-FX: compute the projection tables for the active resolution instead of
-    // copying the 120x160 baked consts.
-    R_SetupViewScaling();
 
     for(int i = 0; i < SCREENWIDTH; i++)
         negonearray[i] = -1;

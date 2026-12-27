@@ -67,6 +67,7 @@
 
 #include "global_data.h"
 
+#include "bench_mark.h"
 #include "pcfx_present.h"  /* service a deferred page flip while waiting for tics */
 
 
@@ -96,8 +97,34 @@ void D_BuildNewTiccmds(void)
     }
 }
 
+#ifdef DEV_BENCH_LOCKSTEP
+#ifndef DEV_BENCH_FROM
+#define DEV_BENCH_FROM 40
+#endif
+#ifndef DEV_BENCH_TO
+#define DEV_BENCH_TO 1440
+#endif
+volatile unsigned int g_bench_mark;
+#endif
+
 void TryRunTics (void)
 {
+#ifdef DEV_BENCH_LOCKSTEP
+    for (int n = 0; n < (DEV_BENCH_LOCKSTEP); n++)
+    {
+        if (_g->gametic == (DEV_BENCH_FROM)) BENCH_MARK(BM_START);
+        if (_g->gametic >= (DEV_BENCH_TO)) BENCH_MARK(BM_STOP);
+        if (_g->advancedemo)
+            D_DoAdvanceDemo ();
+        M_Ticker ();
+        G_BuildTiccmd(&_g->netcmd);
+        G_Ticker ();
+        _g->gametic++;
+        _g->maketic = _g->gametic;
+        pcfx_present_tick();
+    }
+    return;
+#endif
     int runtics;
     int entertime = I_GetTime();
 #if defined(DEV_TIC_PROFILE) || defined(DEV_FRAME_TRACE_WORK)

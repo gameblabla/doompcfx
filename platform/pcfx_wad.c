@@ -8,7 +8,10 @@
 #include "pcfx_boot.h"   /* boot loading bar: tick once per CD read */
 #include "pcfx_kram.h"
 #include "lprintf.h"
+#include <stddef.h>
 #include <eris/cd.h>
+#include <eris/scsi.h>
+#include <pcfx/timer.h>
 #include <pcfx/king.h>   /* king_set_kram_pages */
 #include <eris/cdda.h>   /* CD-DA music: a data read stops the drive's audio */
 
@@ -17,6 +20,9 @@
 #endif
 #ifndef BINARY_LBA_SRC_GENERATED_PCFX_IWAD_BIN
 #define BINARY_LBA_SRC_GENERATED_PCFX_IWAD_BIN 900u
+#endif
+#ifndef BINARY_LBA___OUT_BIN
+#define BINARY_LBA___OUT_BIN 1237u      /* as large as the real one: same code size */
 #endif
 #define IWAD_BASE_LBA (BINARY_LBA_SRC_GENERATED_PCFX_IWAD_BIN)
 
@@ -64,69 +70,154 @@ void pcfx_cd_account(unsigned lba, unsigned nsect)
     eris_cdda_notify_cd_read();
 }
 
-/* ---- CD -> RAM: verified large-window DMA, sticky CPU-PIO fallback --------
+/* ---- the drive at boot ----------------------------------------------------- */
+
+/* Sectors the data track sits away from where cdlink put it. A plant may add or drop
+ * a gap in front of it; inside the track nothing can move. Every read adds this. */
+int g_cd_lba_bias;
+
+#define DATA_TRACK_LBA (BINARY_LBA___OUT_BIN - 2)       /* the two boot sectors come first */
+
+/* One short command, one attempt. Returns the bytes received; *st is the status byte,
+ * or -1. The caller holds the interval timer off (see pcfx_irq_save in pcfx.h). */
+static unsigned cd_short(u8 *cdb, int len, u8 *buf, unsigned cap, int *st)
+{
+    unsigned got = 0, spins = 0x40000;
+
+    *st = -1;
+    if (eris_scsi_command(cdb, len) == len) {
+        while (spins--) {
+            scsi_phase ph = eris_scsi_get_phase();
+            if (ph == SCSI_PHASE_STATUS) { *st = (int)eris_scsi_status(); break; }
+            if (ph == SCSI_PHASE_BUS_FREE) break;
+            if (ph == SCSI_PHASE_DATA_IN) {
+                if (got < cap) got += eris_scsi_data_in(buf + got, cap - got);
+                else           eris_scsi_eat_data_in();
+            }
+        }
+    }
+    if (*st < 0)
+        eris_cd_bus_settle();
+    return got;
+}
+
+/* TEST UNIT READY until the drive says GOOD; the first answer after a reset is a UNIT
+ * ATTENTION, which this takes so that no READ has to. A drive that answers but is not
+ * ready (no disc, the lid open) is waited for as long as it takes: the game goes on when
+ * the disc is back. One that does not answer at all gets about ten seconds. */
+static void cd_wait_ready(void)
+{
+    u16 tcr = timer_read_control();
+    timer_write_control(tcr & ~1);
+    for (int i = 0, dead = 0; dead < 200; i++) {
+        u8 cdb[6] = { 0, 0, 0, 0, 0, 0 };
+        int st;
+        cd_short(cdb, 6, NULL, 0, &st);
+        if (st == SCSI_STATUS_GOOD) break;
+        dead = st < 0 ? dead + 1 : 0;
+        for (volatile unsigned n = 0x18000; n; n--) { }     /* ~50 ms */
+        if (eris_cd_retry_hook && (i & 15) == 15) eris_cd_retry_hook();
+    }
+    timer_write_control(tcr);
+}
+
+void pcfx_cd_recover(void)
+{
+    eris_cd_reset();
+    cd_wait_ready();
+}
+
+void pcfx_cd_init(void)
+{
+    /* The BIOS leaves the drive idle after the boot read. Reset only a bus that is
+     * still busy: a reset costs a UNIT ATTENTION and a second and a half. */
+    eris_cd_bus_settle();
+    if (eris_scsi_get_phase() != SCSI_PHASE_BUS_FREE)
+        eris_cd_reset();
+    cd_wait_ready();
+
+    /* READ TOC a track at a time, as the BIOS does: the first data track. */
+    u16 tcr = timer_read_control();
+    timer_write_control(tcr & ~1);
+    for (int t = 1; t <= 3; t++) {
+        u8 cdb[10] = { 0x43, 2, 0, 0, 0, 0, (u8)t, 0, 12, 0 }, b[12];
+        int st;
+        if (cd_short(cdb, 10, b, 12, &st) != 12 || st != SCSI_STATUS_GOOD ||
+            b[6] != t || b[10] >= 60 || b[11] >= 75)
+            break;
+        if (b[5] & 4) {
+            int d = (int)((b[9] * 60u + b[10]) * 75u + b[11]) - 150 - (int)DATA_TRACK_LBA;
+            if (d > -1000 && d < 1000)
+                g_cd_lba_bias = d;
+            break;
+        }
+    }
+    timer_write_control(tcr);
+}
+
+/* ---- CD -> RAM --------------------------------------------------------------
  *
- * CD -> system RAM is the correctness-critical path: it carries the WAD header,
- * the lump directory and the map-pack index, and a single wrong word there does
- * not look like a read failure, it looks like a corrupt game
- * ("W_GetNumForName: TEXTURE1 not found").
+ * The KING cannot DMA to main RAM, so the fast paths bounce through the otherwise
+ * unused page-1/bank-B KRAM. In order:
  *
- * There is no DMA engine straight to system RAM, so the fast path bounces
- * through the otherwise-unused 256 KiB page-1/bank-B KRAM run.  Hudson
- * C6272_2 3.3.1 rates the asynchronous SCSI path at 1.5 MB/s; 3.2.2 says a
- * lower-priority CPU KRAM request is HELD until it wins arbitration, not lost.
- * The old 2 KiB bounce squandered that path by issuing one READ(10) per sector.
+ *   Hudson  one READ(10) for the whole request, drained in counted 64 KiB chunks; one
+ *           is copied out while the next fills. The retail games' driver, and the path
+ *           FE_game's SCSI test disc passed on a console every time.
+ *   bounce  one count-0 DMA per 256 KiB window and READ(10).
+ *   PIO     the CPU takes every byte: slowest, longest hardware record.
  *
- * DMA is still not trusted blindly.  W_Init reads the self-checking header by
- * the silicon-proven CPU-PIO path, and only then enables DMA.  Every generated
- * WAD/map-pack region is checksum-verified by w_wad.c; the first mismatch
- * calls pcfx_cd_ram_force_pio(), repairs through PIO/duplicate media, and
- * permanently leaves the run on the safe path.  This avoids the old one-shot
- * probe failure: DMA must keep agreeing with build-time truth on EVERY read.
+ * None is trusted blindly: w_wad.c checks everything against build-time checksums and
+ * calls pcfx_cd_ram_force_pio() when DMA data is wrong on both of the disc's copies.
+ * The WAD header, which authenticates the rest, is read by PIO.
  *
- * The full DMA call is interrupt-atomic.  Its copy-out owns KING's KRAM read
- * cursor, and a timer IRQ between register select/data accesses is a
- * silicon-observed corruption source.  Loading is already blocking, and the
- * PIO implementation likewise pauses the timer for its command. */
-#define CD_MODE_DMA       1
+ * A path that breaks is told from a sector that does not read by the drive's status:
+ * after a CHECK CONDITION no other path gets the sector either, and the drive has spent
+ * seconds on it already. The caller goes to the other copy at once.
+ *
+ * A DMA read is interrupt-atomic: its copy-out owns KING's KRAM read cursor. */
+#define CD_MODE_HUDSON    0
+#define CD_MODE_BOUNCE    1
 #define CD_MODE_PIO       2
 static int s_cd_ram_mode = CD_MODE_PIO;
-static int s_cd_fast_enabled;
 static int s_cd_dma_rejected;
 
-static int cd_ram_try_dma(unsigned lba, void *buf, unsigned bytes)
+static int cd_ram_try(int mode, unsigned lba, void *buf, unsigned bytes)
 {
+    if (mode == CD_MODE_PIO)
+        return eris_cd_read(lba, (unsigned char *)buf, bytes) != 0;
+
     int ok;
-    /* Route SCSI to page 1, where bank B is the dedicated 256 KiB bounce.
-     * Keep the complete DMA + CPU copy-out atomic: both use shared KING
-     * register/cursor state which the 1 ms timer ISR must not interrupt. */
     uint32_t psw = pcfx_irq_save();
     king_set_kram_pages(1, 0, 1, 1);
-    ok = eris_cd_read_dma(lba, (unsigned char *)buf, bytes,
-                          KRAM_CD_RAM_SCRATCH_WORD,
-                          KRAM_CD_RAM_SCRATCH_WORDS);
+    ok = mode == CD_MODE_HUDSON
+        ? eris_cd_read_hudson(lba, (unsigned char *)buf, bytes,
+                              KRAM_CD_RAM_SCRATCH_WORD, KRAM_CD_HUDSON_WORDS)
+        : eris_cd_read_dma(lba, (unsigned char *)buf, bytes,
+                           KRAM_CD_RAM_SCRATCH_WORD, KRAM_CD_RAM_SCRATCH_WORDS);
+    /* The 5380's phase-change interrupt stays latched until REG.07 is read. */
+    __asm__ volatile ("out.h %0, 0x600[r0]\n\tin.h 0x604[r0], r0" : : "r" (7) : "memory");
     pcfx_irq_restore(psw);
     return ok;
 }
 
-static int cd_ram_try_pio(unsigned lba, void *buf, unsigned bytes)
+int pcfx_cd_media_error(void)
 {
-    return eris_cd_read(lba, (unsigned char *)buf, bytes) != 0;
+    int st;
+    eris_cd_get_diag(NULL, NULL, &st, NULL);
+    return st == SCSI_STATUS_CHECK_CONDITION;
 }
 
 const char *pcfx_cd_ram_mode_name(void)
 {
-    if (s_cd_ram_mode == CD_MODE_DMA) return "DMA";
-    return "PIO";
+    return s_cd_ram_mode == CD_MODE_PIO ? "PIO" : "DMA";
 }
 
 void pcfx_cd_ram_enable_fast(void)
 {
 #ifndef PCFX_CD_FORCE_PIO
-    s_cd_fast_enabled = 1;
     if (!s_cd_dma_rejected)
     {
-        s_cd_ram_mode = CD_MODE_DMA;
+        s_cd_ram_mode = CD_MODE_HUDSON;
         pcfx_boot_progress_set_note("CD MODE DMA VERIFY");
     }
 #endif
@@ -134,47 +225,46 @@ void pcfx_cd_ram_enable_fast(void)
 
 void pcfx_cd_ram_force_pio(void)
 {
-    if (s_cd_ram_mode == CD_MODE_DMA)
+    if (s_cd_ram_mode != CD_MODE_PIO)
         pcfx_boot_progress_set_note("CD DMA BAD - PIO");
     s_cd_dma_rejected = 1;
     s_cd_ram_mode = CD_MODE_PIO;
 }
 
-void pcfx_cd_read_ram(const char *what, unsigned lba, void *buf, unsigned bytes)
+int pcfx_cd_read_ram(unsigned lba, void *buf, unsigned bytes)
 {
-    unsigned nsect = (bytes + 2047u) / 2048u;
-    int ok;
+    static int broken;                  /* transfers in a row that broke off */
+    int mode = s_cd_ram_mode;
 
-    if (s_cd_ram_mode == CD_MODE_DMA) {
-        ok = cd_ram_try_dma(lba, buf, bytes);
-        if (!ok) {
-            pcfx_cd_ram_force_pio();
-            ok = cd_ram_try_pio(lba, buf, bytes);
+    lba += g_cd_lba_bias;
+    eris_cd_set_attempts(PCFX_CD_ATTEMPTS);
+    if (cd_ram_try(mode, lba, buf, bytes)) {
+        broken = 0;
+        return 1;
+    }
+    /* A drive that rereads a bad sector for seconds can also look like a transfer that
+     * broke. So the first one only sends the caller to the other copy; the second in a
+     * row condemns the path. */
+    if (pcfx_cd_media_error() || !broken++)
+        return 0;
+    while (mode < CD_MODE_PIO) {
+        if (cd_ram_try(++mode, lba, buf, bytes)) {
+            s_cd_ram_mode = mode;
+            broken = 0;
+            return 1;
         }
-    } else {
-        ok = cd_ram_try_pio(lba, buf, bytes);
-        /* Last ditch only: if the safe path cannot read at all, DMA is better
-         * than an immediate fatal error.  It remains rejected/sticky-PIO for
-         * subsequent calls and its caller still checksum-validates the data. */
-        if (!ok && s_cd_fast_enabled)
-            ok = cd_ram_try_dma(lba, buf, bytes);
+        if (pcfx_cd_media_error())
+            break;
     }
-
-    if (!ok) {
-        int dpath, dphase, dstatus, dtries;
-        eris_cd_get_diag(&dpath, &dphase, &dstatus, &dtries);
-        I_Error("CD %s read failed: LBA %u, %u sectors"
-                " (path %d phase %d st %d try %d)",
-                what, lba, nsect, dpath, dphase, dstatus, dtries);
-    }
+    return 0;
 }
 
-void pcfx_wad_read(unsigned sector_off, void *buf, unsigned bytes)
+int pcfx_wad_read(unsigned sector_off, void *buf, unsigned bytes)
 {
     unsigned nsect = (bytes + 2047u) / 2048u;
     unsigned lba   = IWAD_BASE_LBA + sector_off;
     pcfx_boot_progress_set_io("WAD", lba, nsect);
     pcfx_cd_account(lba, nsect);
     /* All callers provide sector-rounded storage. */
-    pcfx_cd_read_ram("WAD", lba, buf, bytes);
+    return pcfx_cd_read_ram(lba, buf, bytes);
 }

@@ -56,7 +56,7 @@
 #define IDX_FILL  PCFX_LOAD_BAR_FILL_INDEX
 
 /* Approx CD reads to reach the title (boot's LINEAR estimate; only scales the bar). */
-#define BOOT_READS_EST 14u
+#define BOOT_READS_EST 10u
 /* Asymptotic softness for the LEVEL bar: at K reads the bar is 50% full. Chosen so a
  * packed map (~2 dozen reads) reaches ~2/3 and a scattered map (~hundreds) nears full. */
 #define LOAD_SOFT_K    12u

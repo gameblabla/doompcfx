@@ -1,0 +1,108 @@
+--- a/shell/emu/core.c
++++ b/shell/emu/core.c
+@@ -711,6 +711,30 @@
+  WatchLeft--;
+  fprintf(stderr, "PCFXEMU_WATCH: store %08x pc=%08x lp=%08x sp=%08x\n", A, V810_GetPC(), V810_GetPR(31), V810_GetPR(3));
+ }
++/* scratch bench hook: a word store to $BENCH_MARK */
++uint32 BenchAddr = 0xFFFFFFFF; static int64_t BenchBase; static int64_t BenchLast; static uint32 BenchKind; static int BenchOn;
++static uint64_t BenchCyc[32], BenchN; static uint32 BenchHashPend = 0xFFFFFFFF; static FILE *BenchF; static uint64_t BenchFr[32];
++extern uint32_t king_bench_hash(uint32_t base); 
++#ifdef V810_PROFILE
++extern void v810p_reset(void); extern void king_prof_reset(void);
++#else
++#define v810p_reset() ((void)0)
++#define king_prof_reset() ((void)0)
++#endif
++
++static void BenchMark(v810_timestamp_t ts, uint32 V)
++{
++ int64_t now = BenchBase + (uint32)ts;
++ uint32 k = (V & 0x80000000u) ? 31 : (V & 31);
++ if(V == 1) { v810p_reset(); king_prof_reset(); BenchOn = 1; memset(BenchCyc,0,sizeof BenchCyc); const char*o=getenv("BENCH_OUT"); if(o) BenchF=fopen(o,"w"); BenchLast=now; BenchKind=1; return; }
++ if(!BenchOn) return;
++ BenchCyc[BenchKind] += now - BenchLast; BenchFr[BenchKind] += now - BenchLast;
++ if(BenchHashPend != 0xFFFFFFFF) { uint32 h = king_bench_hash(BenchHashPend); BenchHashPend = 0xFFFFFFFF; BenchN++;
++  if(BenchF) { fprintf(BenchF, "%08x", h); for(int i=16;i<32;i++) fprintf(BenchF," %llu",(unsigned long long)BenchFr[i]); fprintf(BenchF,"\n"); } memset(BenchFr,0,sizeof BenchFr); }
++ if(k == 31) BenchHashPend = V & 0x3FFFF;
++ BenchKind = k; BenchLast = now;
++ if(V == 2) { if(BenchF) fclose(BenchF); exit(0); }
++}
+ #define RAM_WATCH(A)	{ if(WatchLeft != 0) { if(WatchLeft < 0) RAM_WatchInit(); if(WatchLeft > 0 && (A) >= WatchLo && (A) < WatchHi) RAM_WatchHit(A); } }
+ #define RAMLPCHECK_W_SZ(sz)	{ RAMLP_LOG_W RAM_WATCH(A) RAM_Store(timestamp, A, (sz)); }
+ #define RAMLPCHECK_W		RAMLPCHECK_W_SZ(0)
+@@ -908,6 +932,7 @@
+ 
+  // Call this AFTER all the EndFrame/Flush/ResetTS stuff
+  RebaseTS(v810_timestamp, new_base_ts);
++ BenchBase += v810_timestamp - new_base_ts;
+ 
+  espec->MasterCycles = v810_timestamp - new_base_ts;
+ 
+@@ -976,9 +1001,10 @@
+ 
+ static void PCFX_Power(void)
+ {
++ { const char*b=getenv("BENCH_MARK"); if(b) BenchAddr=strtoul(b,0,16); }
+ #ifdef V810_PROFILE
+  static int prof_reg = 0;
+- if(!prof_reg) { prof_reg = 1; atexit(v810_prof_atexit); }
++ if(!prof_reg) { prof_reg = 1; { const char*b=getenv("BENCH_MARK"); if(b) BenchAddr=strtoul(b,0,16); } atexit(v810_prof_atexit); }
+ #endif
+  PCFX_Reset();
+ }
+--- a/mednafen/pcfx/king.c
++++ b/mednafen/pcfx/king.c
+@@ -6687,3 +6687,17 @@
+  par[0] = IOBUS_WRITE_CLK; par[1] = (iobus_fit_w < 0 ? (iobus_fit_init(), iobus_fit_r) : iobus_fit_r); par[2] = king->SysWaitStates; par[3] = IOBUS_ISSUE_CLK;
+ }
+ #endif
++
++uint32_t king_bench_hash(uint32_t base)
++{
++ uint32_t h = 2166136261u;
++ { static uint32_t n; static long want = -2; if(want == -2) want = getenv("BENCH_DUMP_N") ? atol(getenv("BENCH_DUMP_N")) : -1;
++   if((long)n++ == want) { FILE *f = fopen(getenv("BENCH_DUMP"),"wb"); for(uint32_t i = 0; i < 128u*208u; i++) fputc(king->KRAM[0][(base + i) & 0x3FFFF] & 0xFF, f); fclose(f); exit(0); } }
++ /* $BENCH_ROWS = "first count": the rows compared */
++ static uint32_t r0, rn; if(!rn) { r0 = 0; rn = 208; const char *e = getenv("BENCH_ROWS"); if(e) sscanf(e, "%u %u", &r0, &rn); }
++ for(uint32_t i = 128u*r0; i < 128u*(r0+rn); i++) h = (h ^ king->KRAM[0][(base + i) & 0x3FFFF]) * 16777619u;
++ return h;
++}
++#ifdef V810_PROFILE
++void king_prof_reset(void) { memset(kbt_pc_latch_wait, 0, sizeof kbt_pc_latch_wait); memset(kp_eng_cnt, 0, sizeof kp_eng_cnt); }
++#endif
+--- a/mednafen/pcfx/mem-handler.inc
++++ b/mednafen/pcfx/mem-handler.inc
+@@ -360,6 +360,7 @@
+  {
+   RAMLPCHECK_W_SZ(1);
+   *(uint32*)&RAM[A] = htole32(V);
++  if(A == BenchAddr) BenchMark(*timestamp, V);
+  }
+  else if(A <= 0x00FFFFFF)
+  {
+--- a/mednafen/hw_cpu/v810/v810_profile.c
++++ b/mednafen/hw_cpu/v810/v810_profile.c
+@@ -71,6 +71,22 @@
+ 	fprintf(stderr, "wrote PGO counts -> %s\n", path);
+ }
+ 
++/* bench: forget everything counted so far */
++void v810p_reset(void)
++{
++#define Z(a) memset(&a, 0, sizeof a)
++	Z(v810p_cyc); Z(v810p_dropcyc); Z(v810p_op_cnt); Z(v810p_op_cyc);
++	Z(v810p_ch_hit); Z(v810p_ch_miss_sub); Z(v810p_ch_miss_tag); Z(v810p_br_taken); Z(v810p_br_nottaken);
++	Z(v810p_flag_stall); Z(v810p_flag_noflag); Z(v810p_pc_cnt); Z(v810p_pc_cyc); Z(v810p_pc_miss);
++	Z(v810p_pc_other_cnt); Z(v810p_pc_other_cyc);
++	Z(v810p_dram_acc_code); Z(v810p_dram_acc_data); Z(v810p_dram_pen_code); Z(v810p_dram_pen_data);
++	Z(v810p_dram_code_after_data); Z(v810p_dram_code_after_code);
++	Z(v810p_pc_pen_code); Z(v810p_pc_pen_data); Z(v810p_pc_pen_wr);
++	Z(v810p_dram_pen_cyc_code); Z(v810p_dram_pen_cyc_data); Z(v810p_dram_pen_cyc_wr); Z(v810p_dram_pen_wr_ev);
++	Z(pen_ht); Z(v810p_pgo_cnt); Z(pgo_ht);
++#undef Z
++}
++
+ int v810p_have_prev;
+ uint32_t v810p_prev_pc, v810p_prev_op;
+ int64_t v810p_prev_ts;

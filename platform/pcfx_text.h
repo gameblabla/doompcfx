@@ -12,10 +12,12 @@
 #ifndef PCFX_TEXT_H
 #define PCFX_TEXT_H
 
+#include <stdint.h>
+
 #define PCFX_TEXT_COLS 32
 #define PCFX_TEXT_ROWS 30
 
-#define PCFX_TEXT_HUD_ROWS 4                   /* bottom 4 cell rows = the 32px HUD bar */
+#define PCFX_TEXT_HUD_ROWS 4                   /* the 32px HUD bar */
 
 void pcfx_text_init(void);                     /* upload font CG, enable the BG layer  */
 void pcfx_text_begin(void);                    /* clear all cells (blank tile)         */
@@ -36,7 +38,8 @@ void pcfx_text_palette_now(void);
  * becomes 128 BG tiles in the bottom 4 cell rows. hud_update re-uploads the tile CG
  * (call on a widget change); hud_place stamps the BAT cells for those rows (call every
  * frame the bar is visible, after pcfx_text_begin clears them). */
-void pcfx_text_hud_update(const unsigned char *strip256x32);
+/* cells[r]: bit c = tile c of row r may differ from the last strip */
+void pcfx_text_hud_update(const unsigned char *strip, const uint32_t *cells);
 void pcfx_text_hud_place(void);
 
 /* Allocate the HUD shadow buffer now (boot) instead of on the first bar update, so it

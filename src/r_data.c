@@ -674,8 +674,9 @@ void R_InitColormaps (void)
     int n = W_LumpLength(lump);   // one 8bpp index per colormap entry
     if (n > R_COLORMAP_MAX_ENTRIES) n = R_COLORMAP_MAX_ENTRIES;
     for (int i = 0; i < n; i++)
-        s_colormaps[i] = (lighttable_t)(src[i] | (src[i] << 8));
-    colormaps = s_colormaps;   // resident BSS -> costs the zone nothing
+        s_colormaps[i ^ 128] = (lighttable_t)(src[i] | (src[i] << 8));
+    // texel 0 of a map is in its middle: LIT_TEXEL indexes with the signed texel
+    colormaps = s_colormaps + 128;   // resident BSS -> costs the zone nothing
 }
 
 //

@@ -6,7 +6,7 @@
  * decode and no RAM staging.
  *
  * They are served from a resident KRAM CACHE (framebuffer slot KFB_BG_CACHE_BUF,
- * page-0 words 0x18000.., outside the flip rotation): the first request for a
+ * page-0 words 0x30000.., outside the flip rotation): the first request for a
  * picture DMAs it from CD into the cache ONCE, and every repaint after that is
  * a KRAM->KRAM copy (~30720 words, ~13 ms) into the target framebuffer. The
  * previous design re-streamed ~61 KB from the CD for every buffer repaint —
@@ -23,6 +23,7 @@
 #include "eris/cd.h"
 #include "lz4_depack.h"
 #include "pcfx_cdasset.h"
+#include "pcfx_dupinfo.h"       /* generated: PCFX_CDASSET_SUMS */
 #include "pcfx_cdassets.h"      /* generated catalog: pcfx_cdassets[], counts */
 
 /* Base LBA of the appended asset blob, emitted by the CD linker into lbas.h. A
@@ -39,7 +40,7 @@
 /* Which raw asset each framebuffer BUFFER currently holds (DMA'd), so the title's
  * CD read happens at most once per buffer per picture change — see
  * pcfx_cd_background_dma. Invalidated whenever anything else repaints the fb. */
-static int       s_dma_buf_pic[KFB_NUM_BUFS] = { -1, -1, -1 };
+static int       s_dma_buf_pic[KFB_NUM_BUFS] = { -1, -1, -1, -1 };
 static void dma_cache_invalidate(void)
 {
     for (int i = 0; i < (int)KFB_NUM_BUFS; i++) s_dma_buf_pic[i] = -1;
@@ -55,7 +56,7 @@ static int find_asset(const char *name)
 
 /* ------------------------------------------------ resident background cache */
 /* Which asset the KFB_BG_CACHE_BUF slot holds. Nothing else ever writes that
- * slot (the flip rotation and the boot clear cover buffers 0..2 only), so the
+ * slot (the flip rotation and the boot clear cover buffers 0..3 only), so the
  * cache stays valid across gameplay, menus and screens until a different
  * background evicts it. -1 = KRAM power-up garbage, must load. */
 static int s_cache_pic = -1;
@@ -67,10 +68,15 @@ static void bg_cache_load(int idx)
     if (s_cache_pic == idx)
         return;
     const pcfx_cdasset_t *a = &pcfx_cdassets[idx];
-    pcfx_king_dma_cd_to_fb(CDASSET_BASE_LBA + a->sector,
-                           pcfx_fb_page_base(KFB_BG_CACHE_BUF),
-                           (unsigned)a->words * 2u);
+    static const unsigned sums[] = PCFX_CDASSET_SUMS;
     s_cache_pic = idx;
+    if (!pcfx_king_dma_cd_to_fb(CDASSET_BASE_LBA + a->sector,
+                                pcfx_fb_page_base(KFB_BG_CACHE_BUF),
+                                (unsigned)a->words * 2u, sums[idx])) {
+        /* neither copy reads: a black screen (PLAYPAL 247), read again next time */
+        pcfx_kram_fill_guarded(pcfx_fb_page_base(KFB_BG_CACHE_BUF), 0xF7F7, a->words);
+        s_cache_pic = -1;
+    }
 }
 
 /* KRAM->KRAM copy, cache slot -> a framebuffer. Read and write cursors are

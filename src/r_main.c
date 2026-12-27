@@ -92,7 +92,7 @@ void R_SetupFrame (player_t *player)
     if (player->fixedcolormap)
     {
         fixedcolormap = fullcolormap   // killough 3/20/98: use fullcolormap
-                + player->fixedcolormap*256*sizeof(lighttable_t);
+                + player->fixedcolormap*256;
     }
     else
         fixedcolormap = 0;

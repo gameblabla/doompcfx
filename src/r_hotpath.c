@@ -53,6 +53,8 @@
 #include "r_things.h"
 #include "r_plane.h"
 #include "r_draw.h"
+#include "pcfx_texmap.h"
+#include "pcfx_low.h"
 #include "m_bbox.h"
 #include "r_sky.h"
 #include "v_video.h"
@@ -73,6 +75,7 @@
 
 #include "pcfx_weapon.h"  /* VDC hardware weapon sprites */
 #include "pcfx_weapons.h" /* generated weapon frame/cell/palette tables */
+#include "bench_mark.h"
 #include "pcfx_present.h" /* pcfx_present_tick(): deferred flip poll between draw units */
 
 /* clang inlines single-caller statics whatever their size; past 1 KiB a hot
@@ -115,28 +118,41 @@ static byte vram3_spare[1024];
 static unsigned int* columnCacheEntries = (unsigned int*)&vram3_spare[0];
 
 //Per-column clip/aux tables (MAX_SCREENWIDTH), backed by real storage.
-static short floorclip_storage[MAX_SCREENWIDTH];             short* floorclip = floorclip_storage;
-static short ceilingclip_storage[MAX_SCREENWIDTH];           short* ceilingclip = ceilingclip_storage;
 static short screenheightarray_storage[MAX_SCREENWIDTH];     short* screenheightarray = screenheightarray_storage;
 static short negonearray_storage[MAX_SCREENWIDTH];           short* negonearray = negonearray_storage;
 static short wipe_y_lookup_storage[MAX_SCREENWIDTH];         short* wipe_y_lookup = wipe_y_lookup_storage;
 static vissprite_t* vissprite_ptrs_storage[MAXVISSPRITES];  vissprite_t** vissprite_ptrs = vissprite_ptrs_storage;
 
 //Projection tables, computed at runtime for the active resolution.
-static fixed_t yslope_storage[MAX_SCREENHEIGHT];
-static fixed_t distscale_storage[MAX_SCREENWIDTH];
-static angle_t xtoviewangle_storage[MAX_SCREENWIDTH + 2];
+//What belongs to one column lies side by side: see R_MapPlane.
+typedef struct
+{
+    fixed_t yslope[MAX_SCREENHEIGHT];
+    struct { angle_t xtoviewangle; fixed_t distscale; } col[MAX_SCREENWIDTH + 2];
+} projtab_t;
 /* R_SetupViewScaling clamps every entry to [-1, SCREENWIDTH + 1] while the
  * inverse table is built, then to [0, SCREENWIDTH] for rendering.  A signed
  * 16-bit element therefore preserves the sentinel and every consumed value,
  * while returning 8 KiB of resident RAM.  V810 ld.h sign-extends, so indexed
  * reads need no unsigned-widening instruction. */
-static short   viewangletox_storage[FINEANGLES / 2];
+typedef short viewangletox_t[FINEANGLES / 2];
 
-#define yslope yslope_storage
-#define distscale distscale_storage
-#define xtoviewangle xtoviewangle_storage
-#define viewangletox viewangletox_storage
+/* The lookup tables of the renderer, in low RAM (platform/pcfx_low.h): the index
+ * is the only register an access needs, and the zone has their 21 KiB instead.
+ * R_LowTables fills them, again after every use of the BIOS's file system. */
+#define projtab         (*(projtab_t *)PCFX_LOW_PROJTAB)
+#define viewangletox    (*(viewangletox_t *)PCFX_LOW_VIEWANGLETOX)
+#define scalelight      (*(scalelight_t *)PCFX_LOW_SCALELIGHT)
+#define zlight          (*(zlight_t *)PCFX_LOW_ZLIGHT)
+typedef const lighttable_t *scalelight_t[LIGHTLEVELS][MAXLIGHTSCALE];
+typedef const lighttable_t *zlight_t[LIGHTLEVELS][MAXLIGHTZ];
+int pcfx_low_valid;
+typedef char pcfx_low_tables_check[
+    sizeof(viewangletox_t) <= PCFX_LOW_ZLIGHT - PCFX_LOW_VIEWANGLETOX &&
+    sizeof(zlight_t) <= PCFX_LOW_SCALELIGHT - PCFX_LOW_ZLIGHT &&
+    sizeof(scalelight_t) <= PCFX_LOW_PROJTAB - PCFX_LOW_SCALELIGHT &&
+    sizeof(projtab_t) <= PCFX_LOW_BASE - PCFX_LOW_PROJTAB ? 1 : -1];
+
 
 //*****************************************
 //Column cache stuff.
@@ -162,15 +178,188 @@ fixed_t  viewx, viewy, viewz;
 
 angle_t  viewangle;
 
+
+#ifdef DEV_RCHECK
+unsigned g_ds_drop, g_open_drop, g_vis_drop;   /* per-run drop counters             */
+unsigned g_peak_ds, g_peak_open, g_peak_vis;   /* peak usage across the run          */
+#endif
+
+
+
+
+
+
+
+// True if any of the segs textures might be visible.
+
+
+/* The renderer's inner state: one 2 KiB DRAM page of low RAM, addressed from r0
+ * (platform/pcfx_low.h).  Nothing in it is valid outside R_RenderPlayerView. */
+typedef struct
+{
+    const byte *page;           /* dense page, NULL until a column needs it */
+    const texture_t *tex;
+    unsigned widthmask;
+    unsigned xscale;
+    fixed_t yscale;
+    fixed_t mid;                /* vertical texture origin in page rows */
+} segtier_t;
+
+#define SOLIDCOL_WORDS ((MAX_SCREENWIDTH + 31) / 32)
+
+typedef struct
+{
+    pcfx_run_t  run[PCFX_RUNS]; /* pixel runs waiting to be drawn */
+    pcfx_run_t *run_next;
+    void      (*run_draw)(const pcfx_run_t *first, const pcfx_run_t *end);
+    uint32_t    run_column;     /* cursor of column 0, row 0 */
+    uint32_t    run_span;
+
+    segtier_t   tier[2];        /* middle or upper texture, lower texture */
+
+    fixed_t     va_x, va_y;     /* R_AddLine: the last second vertex */
+    angle_t     va_angle;       /* and its angle */
+
+    fixed_t     view_x, view_y, view_z;     /* copies of viewx, viewy, ... */
+    angle_t     view_angle;
+    angle_t     view_clipangle;             /* half the field of view */
+
+    const seg_t    *rw_seg;
+    side_t         *rw_side;
+    const line_t   *rw_line;
+    sector_t       *rw_front;
+    sector_t       *rw_back;
+    drawseg_t      *ds_p;
 #ifdef SOLIDCOL_BYTE_REFERENCE
-static byte solidcol[MAX_SCREENWIDTH];
+    byte        solidcol[MAX_SCREENWIDTH];
+#else
+    uint32_t    solidcol[SOLIDCOL_WORDS];
+#endif
+
+    angle_t     rw_normalangle; /* angle to line origin */
+    int         rw_angle1;
+    angle_t     rw_centerangle;
+    fixed_t     rw_distance;
+    fixed_t     rw_offset;
+    int         rw_lightlevel;
+    int         rw_stopx;
+    fixed_t     rw_scale;
+    fixed_t     rw_scalestep;
+    fixed_t     rw_midtexturemid;
+    fixed_t     rw_toptexturemid;
+    fixed_t     rw_bottomtexturemid;
+
+    int         worldtop;
+    int         worldbottom;
+    int         worldhigh;
+    int         worldlow;
+    fixed_t     topfrac;
+    fixed_t     topstep;
+    fixed_t     bottomfrac;
+    fixed_t     bottomstep;
+    fixed_t     pixhigh;
+    fixed_t     pixhighstep;
+    fixed_t     pixlow;
+    fixed_t     pixlowstep;
+
+    int         didsolidcol;    /* at least one column was marked solid */
+    int         segtextured;    /* any of the seg's textures might be visible */
+    int         markfloor;      /* false if the back side is the same plane */
+    int         markceiling;
+    int         maskedtexture;
+    int         rw_toptexture;
+    int         rw_bottomtexture;
+    int         rw_midtexture;
+    visplane_t *floorplane;
+    visplane_t *ceilingplane;
+    short      *rw_maskedcol;   /* dropoff overflow */
+
+    short      *mfloorclip;
+    short      *mceilingclip;
+    fixed_t     spryscale;
+    fixed_t     sprtopscreen;
+
+    fixed_t     planeheight;
+    const byte *planetexels;
+    const lighttable_t *planecolormap;          /* if there is no planezlight */
+    const lighttable_t *const *planezlight;     /* zlight[l], by distance */
+    fixed_t     basexscale, baseyscale;
+    fixed_t     planex, planey;                 /* the view, y negated */
+    fixed_t     planecos, planesin;             /* the view direction */
+
+    short       floorclip[MAX_SCREENWIDTH];
+    short       ceilingclip[MAX_SCREENWIDTH];
+    byte        spanstart[MAX_SCREENHEIGHT];
+} pcfx_low_t;
+
+#define LOW ((pcfx_low_t *)PCFX_LOW_BASE)
+typedef char pcfx_low_size_check[
+    sizeof(pcfx_low_t) <= PCFX_LOW_SAVE - PCFX_LOW_BASE ? 1 : -1];
+typedef char pcfx_run_size_check[sizeof(pcfx_run_t) == 24 ? 1 : -1];
+
+#define rw_normalangle       (LOW->rw_normalangle)
+#define rw_distance          (LOW->rw_distance)
+#define rw_stopx             (LOW->rw_stopx)
+#define rw_scale             (LOW->rw_scale)
+#define rw_scalestep         (LOW->rw_scalestep)
+#define worldtop             (LOW->worldtop)
+#define worldbottom          (LOW->worldbottom)
+#define didsolidcol          (LOW->didsolidcol)
+#define segtextured          (LOW->segtextured)
+#define markfloor            (LOW->markfloor)
+#define markceiling          (LOW->markceiling)
+#define maskedtexture        (LOW->maskedtexture)
+#define rw_toptexture        (LOW->rw_toptexture)
+#define rw_bottomtexture     (LOW->rw_bottomtexture)
+#define rw_midtexture        (LOW->rw_midtexture)
+#define rw_midtexturemid     (LOW->rw_midtexturemid)
+#define rw_toptexturemid     (LOW->rw_toptexturemid)
+#define rw_bottomtexturemid  (LOW->rw_bottomtexturemid)
+#define spryscale            (LOW->spryscale)
+#define sprtopscreen         (LOW->sprtopscreen)
+#define rw_centerangle       (LOW->rw_centerangle)
+#define rw_offset            (LOW->rw_offset)
+#define rw_lightlevel        (LOW->rw_lightlevel)
+#define topfrac              (LOW->topfrac)
+#define topstep              (LOW->topstep)
+#define bottomfrac           (LOW->bottomfrac)
+#define bottomstep           (LOW->bottomstep)
+#define pixhigh              (LOW->pixhigh)
+#define pixlow               (LOW->pixlow)
+#define pixhighstep          (LOW->pixhighstep)
+#define pixlowstep           (LOW->pixlowstep)
+#define worldhigh            (LOW->worldhigh)
+#define worldlow             (LOW->worldlow)
+#define planeheight          (LOW->planeheight)
+#define rw_angle1            (LOW->rw_angle1)
+#define floorplane           (LOW->floorplane)
+#define ceilingplane         (LOW->ceilingplane)
+#define mfloorclip           (LOW->mfloorclip)
+#define mceilingclip         (LOW->mceilingclip)
+#define rw_maskedcol     (LOW->rw_maskedcol)
+#define spanstart            (LOW->spanstart)
+#define floorclip            (LOW->floorclip)
+#define ceilingclip          (LOW->ceilingclip)
+
+#define rw_seg               (LOW->rw_seg)
+#define rw_side              (LOW->rw_side)
+#define rw_line              (LOW->rw_line)
+#define rw_front             (LOW->rw_front)
+#define rw_back              (LOW->rw_back)
+#define ds_p                 (LOW->ds_p)
+#define solidcol             (LOW->solidcol)
+#define view_x               (LOW->view_x)
+#define view_y               (LOW->view_y)
+#define view_z               (LOW->view_z)
+#define view_angle           (LOW->view_angle)
+#define view_clipangle       (LOW->view_clipangle)
+
+#ifdef SOLIDCOL_BYTE_REFERENCE
 #else
 /* One bit per logical screen column.  The original byte array made every BSP
  * bbox test and solid-wall clip linearly walk up to 128 bytes.  Four native
  * words let those operations skip 32 columns at a time while preserving the
  * exact half-open [first,last) clipping semantics. */
-#define SOLIDCOL_WORDS ((MAX_SCREENWIDTH + 31) / 32)
-static uint32_t solidcol[SOLIDCOL_WORDS];
 
 static inline unsigned R_LowestSetBit(uint32_t bits)
 {
@@ -244,49 +433,44 @@ static inline boolean R_AllColumnsSolid(void)
 }
 #endif
 
-static byte spanstart[MAX_SCREENHEIGHT];                // killough 2/8/98
 
 
-static const seg_t     *curline;
-static side_t    *sidedef;
-static const line_t    *linedef;
-static sector_t  *frontsector;
-static sector_t  *backsector;
-static drawseg_t *ds_p;
+/* Draw the waiting runs.  A list is a safe place for a deferred page flip: no
+ * KRAM cursor is in use. */
+static __attribute__((noinline)) void R_FlushRuns(void)
+{
+    pcfx_run_t *end = LOW->run_next;
+    if (end != LOW->run)
+    {
+        LOW->run_next = LOW->run;
+        LOW->run_draw(LOW->run, end);
+    }
+    pcfx_present_tick();
+}
 
-#ifdef DEV_RCHECK
-unsigned g_ds_drop, g_open_drop, g_vis_drop;   /* per-run drop counters             */
-unsigned g_peak_ds, g_peak_open, g_peak_vis;   /* peak usage across the run          */
-#endif
+static void R_BeginRuns(void (*draw)(const pcfx_run_t *, const pcfx_run_t *))
+{
+    LOW->run_next = LOW->run;
+    LOW->run_draw = draw;
+    LOW->run_column = g_pcfx_fb_base + PCFX_RUN_COLUMN;
+    LOW->run_span   = g_pcfx_fb_base + PCFX_RUN_SPAN;
+}
 
-static visplane_t *floorplane, *ceilingplane;
-static int             rw_angle1;
-
-static angle_t         rw_normalangle; // angle to line origin
-static fixed_t         rw_distance;
-
-static int      rw_stopx;
-
-static fixed_t  rw_scale;
-static fixed_t  rw_scalestep;
-
-static int      worldtop;
-static int      worldbottom;
-
-static int didsolidcol; /* True if at least one column was marked solid */
-
-// True if any of the segs textures might be visible.
-static boolean  segtextured;
-static boolean  markfloor;      // False if the back side is the same plane.
-static boolean  markceiling;
-static boolean  maskedtexture;
-static int      toptexture;
-static int      bottomtexture;
-static int      midtexture;
-
-static fixed_t  rw_midtexturemid;
-static fixed_t  rw_toptexturemid;
-static fixed_t  rw_bottomtexturemid;
+static inline __attribute__((always_inline)) void
+R_AddRun(uint32_t cursor, unsigned count, unsigned position, unsigned step,
+         const byte *texels, const lighttable_t *colormap)
+{
+    pcfx_run_t *r = LOW->run_next;
+    r->cursor = cursor;
+    r->count = count;
+    r->position = position;
+    r->step = step;
+    r->texels = texels;
+    r->colormap = colormap;
+    LOW->run_next = ++r;
+    if (r == LOW->run + PCFX_RUNS)
+        R_FlushRuns();
+}
 
 const lighttable_t *fullcolormap;
 const lighttable_t *colormaps;
@@ -396,16 +580,8 @@ static void R_ProfileWallTuple(int lump, unsigned column,
 int extralight;                           // bumped light from gun blasts
 draw_vars_t drawvars;
 
-static short   *mfloorclip;   // dropoff overflow
-static short   *mceilingclip; // dropoff overflow
-static fixed_t spryscale;
-static fixed_t sprtopscreen;
 
-static angle_t  rw_centerangle;
-static fixed_t  rw_offset;
-static int      rw_lightlevel;
 
-static short      *maskedtexturecol; // dropoff overflow
 
 const texture_t **textures; // proff - 04/05/2000 removed static for OpenGL
 fixed_t   *textureheight; //needed for texture pegging (and TFE fix - killough)
@@ -442,7 +618,14 @@ static const byte *R_PCFCachedPage(int lump, boolean flat)
         if (ids[i] == lump)
             return pages + i * PCFX_PAGE_BYTES;
 
+    /* The waiting runs read these pages. */
+    R_FlushRuns();
     unsigned slot = *next;
+    if (!flat)
+        /* The other tier of this seg may still be drawn from its page. */
+        while (pages + slot * PCFX_PAGE_BYTES == LOW->tier[0].page ||
+               pages + slot * PCFX_PAGE_BYTES == LOW->tier[1].page)
+            slot = (slot + 1) % slots;
     *next = (slot + 1) % slots;
     const byte *source = (const byte *)W_CacheLumpNum(lump);
     byte *dest = pages + slot * PCFX_PAGE_BYTES;
@@ -456,22 +639,11 @@ fixed_t basexscale, baseyscale;
 
 fixed_t  viewcos, viewsin;
 
-static fixed_t  topfrac;
-static fixed_t  topstep;
-static fixed_t  bottomfrac;
-static fixed_t  bottomstep;
-
-static fixed_t  pixhigh;
-static fixed_t  pixlow;
-
-static fixed_t  pixhighstep;
-static fixed_t  pixlowstep;
-
-static int      worldhigh;
-static int      worldlow;
 
 
-static fixed_t planeheight;
+
+
+
 
 size_t num_vissprite;
 
@@ -483,10 +655,10 @@ boolean highDetail = false;
 // Constants
 //*****************************************
 
-const int viewheight = SCREENHEIGHT-ST_SCALED_HEIGHT;
-const int centery = (SCREENHEIGHT-ST_SCALED_HEIGHT)/2;
+const int viewheight = VIEWROWS;
+const int centery = VIEWROWS/2;
 static const int centerxfrac = (SCREENWIDTH/2) << FRACBITS;
-static const int centeryfrac = ((SCREENHEIGHT-ST_SCALED_HEIGHT)/2) << FRACBITS;
+static const int centeryfrac = (VIEWROWS/2) << FRACBITS;
 
 const fixed_t projection = (SCREENWIDTH/2) << FRACBITS;
 
@@ -499,7 +671,6 @@ static const fixed_t pspriteyscale = (SCREENHEIGHT << FRACBITS) / 200;
 static const fixed_t pspriteyiscale = ((UINT_MAX) / ((SCREENHEIGHT << FRACBITS) / 200));
 
 
-static angle_t clipangle; // = xtoviewangle[0], set by R_SetupViewScaling
 
 #define FIELDOFVIEW 2048   // 90 degrees FOV in fineangle units (matches r_main.c)
 
@@ -507,9 +678,11 @@ static angle_t clipangle; // = xtoviewangle[0], set by R_SetupViewScaling
  * replaces the 120x160 baked consts GBADoom copied in R_InitBuffer, so the render
  * is correct at the PC-FX's 256x240 (128 fat-pixel columns, 208-line 3D view).
  * The formulas are stock Doom R_InitTextureMapping + view-scaling; verified to
- * reproduce the baked tables at 120x160. Called once from R_InitBuffer. */
-void R_SetupViewScaling(void)
+ * reproduce the baked tables at 120x160. Called by R_LowTables. */
+static void R_SetupViewScaling(void)
 {
+    memset(LOW, 0, sizeof(*LOW));
+
     const int viewwidth = SCREENWIDTH;
     const fixed_t centerxfrac_l = (SCREENWIDTH / 2) << FRACBITS;
     int i, x, t;
@@ -530,11 +703,12 @@ void R_SetupViewScaling(void)
         viewangletox[i] = t;
     }
 
-    for (x = 0; x <= viewwidth; x++)
+    /* viewangletox never rises, so each column's scan goes on where the next one's
+     * stopped (from 0 every time this was a quarter of a second of the boot). */
+    for (i = 0, x = viewwidth; x >= 0; x--)
     {
-        i = 0;
         while (viewangletox[i] > x) i++;
-        xtoviewangle[x] = (i << ANGLETOFINESHIFT) - ANG90;
+        projtab.col[x].xtoviewangle = (i << ANGLETOFINESHIFT) - ANG90;
     }
 
     for (i = 0; i < FINEANGLES / 2; i++)
@@ -543,20 +717,19 @@ void R_SetupViewScaling(void)
         else if (viewangletox[i] == viewwidth + 1) viewangletox[i] = viewwidth;
     }
 
-    clipangle = xtoviewangle[0];
 
     for (i = 0; i < viewheight; i++)
     {
         fixed_t dy = ((i - centery) << FRACBITS) + FRACUNIT / 2;
         if (dy < 0) dy = -dy;
-        yslope[i] = FixedDiv(projectiony, dy);
+        projtab.yslope[i] = FixedDiv(projectiony, dy);
     }
 
     for (i = 0; i < viewwidth; i++)
     {
-        fixed_t cosadj = finecosine[xtoviewangle[i] >> ANGLETOFINESHIFT];
+        fixed_t cosadj = finecosine[projtab.col[i].xtoviewangle >> ANGLETOFINESHIFT];
         if (cosadj < 0) cosadj = -cosadj;
-        distscale[i] = FixedDiv(FRACUNIT, cosadj);
+        projtab.col[i].distscale = FixedDiv(FRACUNIT, cosadj);
     }
 }
 
@@ -740,7 +913,7 @@ CONSTFUNC angle_t R_PointToAngle2(fixed_t vx, fixed_t vy, fixed_t x, fixed_t y)
 
 static PUREFUNC angle_t R_PointToAngle(fixed_t x, fixed_t y)
 {
-    return R_PointToAngle2(viewx, viewy, x, y);
+    return R_PointToAngle2(view_x, view_y, x, y);
 }
 
 
@@ -748,8 +921,8 @@ static PUREFUNC angle_t R_PointToAngle(fixed_t x, fixed_t y)
 
 static PUREFUNC fixed_t R_PointToDist(fixed_t x, fixed_t y)
 {
-    fixed_t dx = D_abs(x - viewx);
-    fixed_t dy = D_abs(y - viewy);
+    fixed_t dx = D_abs(x - view_x);
+    fixed_t dy = D_abs(y - view_y);
 
     if (dy > dx)
     {
@@ -774,11 +947,11 @@ static const lighttable_t* R_ColourMap(int lightlevel)
         return fixedcolormap;
     else
     {
-        if (curline)
+        if (rw_seg)
         {
-            if (curline->v1.y == curline->v2.y)
+            if (rw_seg->v1.y == rw_seg->v2.y)
                 lightlevel -= 1 << LIGHTSEGSHIFT;
-            else if (curline->v1.x == curline->v2.x)
+            else if (rw_seg->v1.x == rw_seg->v2.x)
                 lightlevel += 1 << LIGHTSEGSHIFT;
         }
 
@@ -839,12 +1012,6 @@ static const lighttable_t* R_LoadColorMap(int lightlevel)
  * a flat full-bright surface and the whole scene carries depth like doomgeneric. */
 #define LIGHTBRIGHT 8
 
-static const lighttable_t *scalelight[LIGHTLEVELS][MAXLIGHTSCALE];
-static const lighttable_t *zlight[LIGHTLEVELS][MAXLIGHTZ];
-static const lighttable_t *const *walllights;   // scalelight[l] for the current seg
-static const lighttable_t *const *planezlight;  // zlight[l] for the current plane
-static int lighttables_built;
-
 static void R_InitLightTables(void)
 {
     for (int i = 0; i < LIGHTLEVELS; i++)
@@ -871,7 +1038,14 @@ static void R_InitLightTables(void)
             zlight[i][j] = colormaps + level * 256;
         }
     }
-    lighttables_built = 1;
+}
+
+/* COLORMAP is loaded by the time of the first view. */
+static __attribute__((noinline)) void R_LowTables(void)
+{
+    R_SetupViewScaling();
+    R_InitLightTables();
+    pcfx_low_valid = 1;
 }
 
 /* Sector light 0..255 -> light bucket 0..LIGHTLEVELS-1, plus gun-flash extralight.
@@ -897,16 +1071,6 @@ static int R_LightNum(int lightlevel)
 #define COLEXTRABITS 9
 #define COLBITS (FRACBITS + COLEXTRABITS)
 
-inline static void R_DrawColumnPixel(unsigned short* dest, const byte* source, const lighttable_t* colormap, unsigned int frac)
-{
-    /* PC-FX: write straight into the KRAM column cursor (set by FB_col before the
-     * loop). `dest` is unused — the KRAM write pointer auto-increments by one row. */
-    (void)dest;
-    /* colormap[] entries are pre-doubled fat pixels (see lighttable_t) -> one ld.h,
-     * no per-pixel andi/shl/or. */
-    FB_put(colormap[source[frac>>COLBITS]]);
-}
-
 static void R_DrawColumn (const draw_column_vars_t *dcvars)
 {
     rprof_sample();
@@ -916,114 +1080,11 @@ static void R_DrawColumn (const draw_column_vars_t *dcvars)
     if (count <= 0)
         return;
 
-    const byte *source = dcvars->source;
-    const lighttable_t *colormap = dcvars->colormap;
-
-    /* Aim the KRAM write cursor at this column (auto-increments one row per pixel).
-     * `dest` is kept only so the unrolled loop below compiles unchanged; the
-     * actual store target is the KRAM cursor inside R_DrawColumnPixel. */
-    unsigned short* dest = drawvars.byte_topleft;
-    FB_col((unsigned)dcvars->x, (unsigned)dcvars->yl);
-
-    const unsigned int		fracstep = (dcvars->iscale << COLEXTRABITS);
-    unsigned int frac = (dcvars->texturemid + (dcvars->yl - centery)*dcvars->iscale) << COLEXTRABITS;
-
-    // Inner loop that does the actual texture mapping,
-    //  e.g. a DDA-lile scaling.
-    // This is as fast as it gets.
-
-    /* 8x unroll (was 16x): the V810 icache is only 1 KB, and the 16x body pushed
-     * this drawer + its per-column callers past it -> icache thrash. 8x fits it
-     * under 1 KB (measured ~+13%% render on E1M6; pcfxemu models the icache). */
-    unsigned int l = (count >> 3);
-
-    while(l--)
-    {
-        R_DrawColumnPixel(dest, source, colormap, frac); dest+=SCREENWIDTH; frac+=fracstep;
-        R_DrawColumnPixel(dest, source, colormap, frac); dest+=SCREENWIDTH; frac+=fracstep;
-        R_DrawColumnPixel(dest, source, colormap, frac); dest+=SCREENWIDTH; frac+=fracstep;
-        R_DrawColumnPixel(dest, source, colormap, frac); dest+=SCREENWIDTH; frac+=fracstep;
-
-        R_DrawColumnPixel(dest, source, colormap, frac); dest+=SCREENWIDTH; frac+=fracstep;
-        R_DrawColumnPixel(dest, source, colormap, frac); dest+=SCREENWIDTH; frac+=fracstep;
-        R_DrawColumnPixel(dest, source, colormap, frac); dest+=SCREENWIDTH; frac+=fracstep;
-        R_DrawColumnPixel(dest, source, colormap, frac); dest+=SCREENWIDTH; frac+=fracstep;
-    }
-
-    unsigned int r = (count & 7);
-
-    switch(r)
-    {
-        case 7:     R_DrawColumnPixel(dest, source, colormap, frac); dest+=SCREENWIDTH; frac+=fracstep;
-        case 6:     R_DrawColumnPixel(dest, source, colormap, frac); dest+=SCREENWIDTH; frac+=fracstep;
-        case 5:     R_DrawColumnPixel(dest, source, colormap, frac); dest+=SCREENWIDTH; frac+=fracstep;
-        case 4:     R_DrawColumnPixel(dest, source, colormap, frac); dest+=SCREENWIDTH; frac+=fracstep;
-        case 3:     R_DrawColumnPixel(dest, source, colormap, frac); dest+=SCREENWIDTH; frac+=fracstep;
-        case 2:     R_DrawColumnPixel(dest, source, colormap, frac); dest+=SCREENWIDTH; frac+=fracstep;
-        case 1:     R_DrawColumnPixel(dest, source, colormap, frac);
-    }
+    const unsigned int fracstep = (dcvars->iscale << COLEXTRABITS);
+    const unsigned int frac = (dcvars->texturemid + (dcvars->yl - centery)*dcvars->iscale) << COLEXTRABITS;
+    R_AddRun(LOW->run_column + FB_YOFFSET(dcvars->yl) + dcvars->x, count,
+             frac, fracstep, dcvars->source, dcvars->colormap);
 }
-
-// Dense wall page drawer. Texture-space coordinates retain the original Doom
-// logical dimensions; the precomputed y scale maps them into the 64-row page.
-// The mask also makes vertical wrapping explicit and prevents a short page from
-// ever being sampled out of bounds.
-#ifdef PCFX_TEXTURE_PAGES
-typedef uint16_t litwall_pixel_t;
-extern void pcfx_column_lit64(unsigned int count, unsigned int frac,
-                              unsigned int fracstep,
-                              const litwall_pixel_t *lit);
-extern void pcfx_bake_litwall64(const byte *source,
-                                const lighttable_t *colormap,
-                                litwall_pixel_t *dest);
-
-static void R_DrawColumnPCFX(const draw_column_vars_t *dcvars,
-                             fixed_t yscale, fixed_t texturemid)
-{
-    rprof_sample();
-    int count = (dcvars->yh - dcvars->yl) + 1;
-    if (count <= 0)
-        return;
-
-    const byte *source = dcvars->source;
-    const lighttable_t *colormap = dcvars->colormap;
-    fixed_t iscale = FixedMul(dcvars->iscale, yscale);
-    unsigned int fracstep = (unsigned)iscale << COLEXTRABITS;
-    unsigned int frac = (unsigned)(texturemid +
-        (dcvars->yl - centery) * iscale) << COLEXTRABITS;
-
-    FB_col((unsigned)dcvars->x, (unsigned)dcvars->yl);
-    /* Keep this loop compact. An 8x version remained below 1 KB in isolation but
-     * displaced its caller in the V810's direct-mapped I-cache and regressed the
-     * measured wall phase; the small loop wins despite its extra branch. */
-    while (count--)
-    {
-        FB_put(colormap[source[(frac >> COLBITS) & 63]]);
-        frac += fracstep;
-    }
-}
-
-/* Dense pre-lit wall column. Each (page,column,colormap) entry contains final
- * doubled 16-bit palette words, removing both the dependent colormap load and
- * byte duplication from the direct-KRAM pixel loop. */
-static __attribute__((noinline)) void R_DrawColumnPCFXLit(const draw_column_vars_t *dcvars,
-                                fixed_t yscale, fixed_t texturemid,
-                                const litwall_pixel_t *lit)
-{
-    rprof_sample();
-    int count = (dcvars->yh - dcvars->yl) + 1;
-    if (count <= 0)
-        return;
-
-    fixed_t iscale = FixedMul(dcvars->iscale, yscale);
-    unsigned int fracstep = (unsigned)iscale << COLEXTRABITS;
-    unsigned int frac = (unsigned)(texturemid +
-        (dcvars->yl - centery) * iscale) << COLEXTRABITS;
-
-    FB_col((unsigned)dcvars->x, (unsigned)dcvars->yl);
-    pcfx_column_lit64((unsigned)count, frac, fracstep, lit);
-}
-#endif
 
 #define FUZZOFF (SCREENWIDTH)
 #define FUZZTABLE 50
@@ -1247,6 +1308,9 @@ static void R_DrawVisSprite(const vissprite_t *vis)
         if(((frac >> FRACBITS) >= SHORT(patch->width)) || frac < 0)
             break;
     }
+
+    /* the runs point into the patch, which the next one may push out */
+    R_FlushRuns();
 }
 
 static const column_t* R_GetColumn(const texture_t* texture, int texcolumn)
@@ -1316,18 +1380,18 @@ static void R_RenderMaskedSegRange(const drawseg_t *ds, int x1, int x2)
     // Use different light tables
     //   for horizontal / vertical / diagonal. Diagonal?
 
-    curline = ds->curline;  // OPTIMIZE: get rid of LIGHTSEGSHIFT globally
+    rw_seg = ds->curline;  // OPTIMIZE: get rid of LIGHTSEGSHIFT globally
 
-    frontsector = SG_FRONTSECTOR(curline);
-    backsector = SG_BACKSECTOR(curline);
+    rw_front = SG_FRONTSECTOR(rw_seg);
+    rw_back = SG_BACKSECTOR(rw_seg);
 
-    texnum = _g->sides[curline->sidenum].midtexture;
+    texnum = _g->sides[rw_seg->sidenum].midtexture;
     texnum = texturetranslation[texnum];
 
     // killough 4/13/98: get correct lightlevel for 2s normal textures
-    rw_lightlevel = frontsector->lightlevel;
+    rw_lightlevel = rw_front->lightlevel;
 
-    maskedtexturecol = ds->maskedtexturecol;
+    rw_maskedcol = ds->maskedtexturecol;
 
     rw_scalestep = ds->scalestep;
     spryscale = ds->scale1 + (x1 - ds->x1)*rw_scalestep;
@@ -1335,20 +1399,20 @@ static void R_RenderMaskedSegRange(const drawseg_t *ds, int x1, int x2)
     mceilingclip = ds->sprtopclip;
 
     // find positioning
-    if (_g->lines[curline->linenum].flags & ML_DONTPEGBOTTOM)
+    if (_g->lines[rw_seg->linenum].flags & ML_DONTPEGBOTTOM)
     {
-        dcvars.texturemid = frontsector->floorheight > backsector->floorheight
-                ? frontsector->floorheight : backsector->floorheight;
-        dcvars.texturemid = dcvars.texturemid + textureheight[texnum] - viewz;
+        dcvars.texturemid = rw_front->floorheight > rw_back->floorheight
+                ? rw_front->floorheight : rw_back->floorheight;
+        dcvars.texturemid = dcvars.texturemid + textureheight[texnum] - view_z;
     }
     else
     {
-        dcvars.texturemid =frontsector->ceilingheight<backsector->ceilingheight
-                ? frontsector->ceilingheight : backsector->ceilingheight;
-        dcvars.texturemid = dcvars.texturemid - viewz;
+        dcvars.texturemid =rw_front->ceilingheight<rw_back->ceilingheight
+                ? rw_front->ceilingheight : rw_back->ceilingheight;
+        dcvars.texturemid = dcvars.texturemid - view_z;
     }
 
-    dcvars.texturemid += (_g->sides[curline->sidenum].rowoffset << FRACBITS);
+    dcvars.texturemid += (_g->sides[rw_seg->sidenum].rowoffset << FRACBITS);
 
     const texture_t* texture = R_GetOrLoadTexture(texnum);
 
@@ -1362,14 +1426,14 @@ static void R_RenderMaskedSegRange(const drawseg_t *ds, int x1, int x2)
     dcvars.x = x1;
     do
     {
-        const int xc = maskedtexturecol[dcvars.x];
+        const int xc = rw_maskedcol[dcvars.x];
 
         if (xc != SHRT_MAX) // dropoff overflow
         {
 #ifdef PCFX_TEXTURE_PAGES
             if (R_FrameBgMaskedReplay(ds, (unsigned)dcvars.x))
             {
-                maskedtexturecol[dcvars.x] = SHRT_MAX;
+                rw_maskedcol[dcvars.x] = SHRT_MAX;
                 spryscale += rw_scalestep;
                 continue;
             }
@@ -1399,14 +1463,16 @@ static void R_RenderMaskedSegRange(const drawseg_t *ds, int x1, int x2)
 #ifdef PCFX_TEXTURE_PAGES
             R_FrameBgMaskedRecordEnd();
 #endif
+            /* the runs point into the patch, which the next one may push out */
+            R_FlushRuns();
 
-            maskedtexturecol[dcvars.x] = SHRT_MAX; // dropoff overflow
+            rw_maskedcol[dcvars.x] = SHRT_MAX; // dropoff overflow
         }
 
         spryscale += rw_scalestep;
     } while (++dcvars.x <= x2);
 
-    curline = NULL; /* cph 2001/11/18 - must clear curline now we're done with it, so R_ColourMap doesn't try using it for other things */
+    rw_seg = NULL; /* cph 2001/11/18 - must clear rw_seg now we're done with it, so R_ColourMap doesn't try using it for other things */
 }
 
 
@@ -1576,7 +1642,8 @@ static void R_DrawPSprite (pspdef_t *psp, int lightlevel)
     vis->mobjflags = 0;
     // killough 12/98: fix psprite positioning problem
     vis->texturemid = (BASEYCENTER<<FRACBITS) /* +  FRACUNIT/2 */ -
-            (psp->sy-topoffset);
+            (psp->sy-topoffset)
+            + OVERSCAN*200*FRACUNIT/SCREENHEIGHT;   /* it stands on the status bar */
     vis->x1 = x1 < 0 ? 0 : x1;
     vis->x2 = x2 >= SCREENWIDTH ? SCREENWIDTH-1 : x2;
     // proff 11/06/98: Added for high-res
@@ -1664,6 +1731,7 @@ static void R_DrawPlayerSprites(void)
     fixed_t tx = psp->sx - 160*FRACUNIT - (lo << FRACBITS);
     int x1 = (centerxfrac + FixedMul(tx, pspritescale)) >> FRACBITS;
     // Vertical (full 240-line res): mirror R_DrawVisSprite's sprtopscreen.
+    // Not + VIEWTOP: the weapon went up with the status bar it stands on.
     fixed_t texturemid = (BASEYCENTER << FRACBITS) - (psp->sy - (to << FRACBITS));
     int y_top = (centeryfrac - FixedMul(texturemid, pspriteyscale)) >> FRACBITS;
 
@@ -1710,6 +1778,7 @@ static void R_DrawMasked(void)
     drawseg_t *ds;
     drawseg_t* drawsegs = _g->drawsegs;
 
+    R_BeginRuns(pcfx_draw_posts);
 
     R_SortVisSprites();
 
@@ -1749,530 +1818,16 @@ static void R_DrawMasked(void)
 //  and the inner loop has to step in texture space u and v.
 //
 
-inline static void R_DrawSpanPixel(unsigned short* dest, const byte* source, const lighttable_t* colormap, unsigned int position)
-{
-    /* PC-FX: write straight into the KRAM span cursor (set by FB_span). `source`
-     * is the raw 8bpp flat and `colormap` is this row's diminished-light map (it
-     * changes with depth down the plane) whose entries are pre-doubled fat pixels. */
-    (void)dest;
-    FB_put(colormap[source[((position >> 4) & 0x0fc0) | (position >> 26)]]);
-}
-
-#ifdef PCFX_TEXTURE_PAGES
-/* Hand-scheduled two-load span kernel (platform/pcfx_span32.S). It exists for
- * the 2 KiB DRAM page, not for instruction count: the C drawer below alternates
- * flat[texel] and colormap[texel] loads, which live in different DRAM pages, so
- * every pixel paid two +3-cycle page changes. The kernel clusters four texel
- * loads then four colormap loads -> two page changes per four pixels. Output is
- * bit-identical. Define PCFX_SPAN32_C_REFERENCE to fall back to the C drawer. */
-extern void pcfx_span32(unsigned int count, const draw_span_vars_t *dsvars);
-
-/* The kernel reads the descriptor with fixed offsets. */
-typedef char pcfx_span32_layout_check[
-    (offsetof(draw_span_vars_t, position) == 0 &&
-     offsetof(draw_span_vars_t, step)     == 4 &&
-     offsetof(draw_span_vars_t, source)   == 8 &&
-     offsetof(draw_span_vars_t, colormap) == 12) ? 1 : -1];
-
-inline static void R_DrawSpanPixel32(const byte* source,
-                                     const lighttable_t* colormap,
-                                     unsigned int position)
-{
-    // Original 64-unit world repeat is retained: U is halved into 32 columns,
-    // while V remains 64 rows. The page is row-major (row stride 32).
-    unsigned int index = ((position >> 5) & 0x07e0) | (position >> 27);
-    FB_put(colormap[source[index]]);
-}
-
-#ifdef PCFX_SPAN32_C_REFERENCE
-static PCFX_OUTLINE_SPAN void R_DrawSpan32(unsigned int y, unsigned int x1, unsigned int x2,
-                         const draw_span_vars_t *dsvars)
-{
-    rprof_sample();
-    unsigned int count = x2 - x1;
-    const byte *source = dsvars->source;
-    const lighttable_t *colormap = dsvars->colormap;
-    unsigned int position = dsvars->position;
-    const unsigned int step = dsvars->step;
-    FB_span(x1, y);
-
-    unsigned int l = count >> 3;
-    while (l--)
-    {
-        R_DrawSpanPixel32(source, colormap, position); position += step;
-        R_DrawSpanPixel32(source, colormap, position); position += step;
-        R_DrawSpanPixel32(source, colormap, position); position += step;
-        R_DrawSpanPixel32(source, colormap, position); position += step;
-        R_DrawSpanPixel32(source, colormap, position); position += step;
-        R_DrawSpanPixel32(source, colormap, position); position += step;
-        R_DrawSpanPixel32(source, colormap, position); position += step;
-        R_DrawSpanPixel32(source, colormap, position); position += step;
-    }
-    switch (count & 7)
-    {
-        case 7: R_DrawSpanPixel32(source, colormap, position); position += step;
-        case 6: R_DrawSpanPixel32(source, colormap, position); position += step;
-        case 5: R_DrawSpanPixel32(source, colormap, position); position += step;
-        case 4: R_DrawSpanPixel32(source, colormap, position); position += step;
-        case 3: R_DrawSpanPixel32(source, colormap, position); position += step;
-        case 2: R_DrawSpanPixel32(source, colormap, position); position += step;
-        case 1: R_DrawSpanPixel32(source, colormap, position);
-    }
-}
-#endif /* PCFX_SPAN32_C_REFERENCE */
-#endif
-
-static PCFX_OUTLINE_SPAN void R_DrawSpan(unsigned int y, unsigned int x1, unsigned int x2, const draw_span_vars_t *dsvars)
-{
-    rprof_sample();
-    unsigned int count = (x2 - x1);
-
-    const byte *source = dsvars->source;
-    const lighttable_t *colormap = dsvars->colormap;
-
-    /* Aim the KRAM cursor at this span (auto-increments one word per pixel).
-     * `dest` is retained only so the unrolled loop compiles; the store target is
-     * the KRAM cursor inside R_DrawSpanPixel. */
-    unsigned short* dest = drawvars.byte_topleft;
-    FB_span((unsigned)x1, (unsigned)y);
-
-    const unsigned int step = dsvars->step;
-    unsigned int position = dsvars->position;
-
-    /* 8x unroll (was 16x): fit the hot span drawer in the 1 KB V810 icache. */
-    unsigned int l = (count >> 3);
-
-    while(l--)
-    {
-        R_DrawSpanPixel(dest, source, colormap, position); dest++; position+=step;
-        R_DrawSpanPixel(dest, source, colormap, position); dest++; position+=step;
-        R_DrawSpanPixel(dest, source, colormap, position); dest++; position+=step;
-        R_DrawSpanPixel(dest, source, colormap, position); dest++; position+=step;
-
-        R_DrawSpanPixel(dest, source, colormap, position); dest++; position+=step;
-        R_DrawSpanPixel(dest, source, colormap, position); dest++; position+=step;
-        R_DrawSpanPixel(dest, source, colormap, position); dest++; position+=step;
-        R_DrawSpanPixel(dest, source, colormap, position); dest++; position+=step;
-    }
-
-    unsigned int r = (count & 7);
-
-    switch(r)
-    {
-        case 7:     R_DrawSpanPixel(dest, source, colormap, position); dest++; position+=step;
-        case 6:     R_DrawSpanPixel(dest, source, colormap, position); dest++; position+=step;
-        case 5:     R_DrawSpanPixel(dest, source, colormap, position); dest++; position+=step;
-        case 4:     R_DrawSpanPixel(dest, source, colormap, position); dest++; position+=step;
-        case 3:     R_DrawSpanPixel(dest, source, colormap, position); dest++; position+=step;
-        case 2:     R_DrawSpanPixel(dest, source, colormap, position); dest++; position+=step;
-        case 1:     R_DrawSpanPixel(dest, source, colormap, position);
-    }
-}
-
-#ifndef GBA
-/* Pre-lit span: `lit` already holds the depth-lit palette index for each texel, so
- * the hot pixel is ONE load + KRAM store (vs. R_DrawSpanPixel's two dependent
- * loads: flat[texel] then colormap[that]). FB_puti re-doubles the index to a fat
- * pixel — output is bit-identical to R_DrawSpan. Same 8x unroll / icache fit. */
-inline static void R_DrawLitSpanPixel(const byte* lit, unsigned int position)
-{
-    unsigned int idx = lit[((position >> 4) & 0x0fc0) | (position >> 26)];
-    FB_put((unsigned short)(idx | (idx << 8)));   /* re-double to a fat pixel */
-}
-
 #ifdef PCFX_TEXTURE_PAGES
 extern void pcfx_span_cached16(unsigned int count,
                                const unsigned short *pixels);
 extern void pcfx_kram_read_cached16(unsigned int count,
                                     unsigned short *pixels);
-#ifdef PCFX_SPAN_C_REFERENCE
-inline static void R_DrawLitSpanPixel32(const byte *lit, unsigned int position)
-{
-    unsigned int index = ((position >> 5) & 0x07e0) | (position >> 27);
-    unsigned int colour = lit[index];
-    FB_put((unsigned short)(colour | (colour << 8)));
-}
-#else
-extern void pcfx_span_lit32(unsigned int count, unsigned int position,
-                            unsigned int step, const byte *lit);
-extern void pcfx_bake_litflat2048(const byte *source,
-                                  const lighttable_t *colormap, byte *dest);
-extern void pcfx_span_lit32_record(unsigned int count, unsigned int position,
-                                   unsigned int step, const byte *lit);
-unsigned short *g_pcfx_plane_record_dst;
-#endif
-#endif
 
-static PCFX_OUTLINE_SPAN void R_DrawSpanLit(unsigned int y, unsigned int x1, unsigned int x2,
-                          unsigned int position, unsigned int step,
-                          const byte* lit)
-{
-    rprof_sample();
-    unsigned int count = (x2 - x1);
-
-    FB_span((unsigned)x1, (unsigned)y);
-
-    unsigned int l = (count >> 3);
-    while(l--)
-    {
-        R_DrawLitSpanPixel(lit, position); position+=step;
-        R_DrawLitSpanPixel(lit, position); position+=step;
-        R_DrawLitSpanPixel(lit, position); position+=step;
-        R_DrawLitSpanPixel(lit, position); position+=step;
-
-        R_DrawLitSpanPixel(lit, position); position+=step;
-        R_DrawLitSpanPixel(lit, position); position+=step;
-        R_DrawLitSpanPixel(lit, position); position+=step;
-        R_DrawLitSpanPixel(lit, position); position+=step;
-    }
-
-    unsigned int r = (count & 7);
-    switch(r)
-    {
-        case 7:     R_DrawLitSpanPixel(lit, position); position+=step;
-        case 6:     R_DrawLitSpanPixel(lit, position); position+=step;
-        case 5:     R_DrawLitSpanPixel(lit, position); position+=step;
-        case 4:     R_DrawLitSpanPixel(lit, position); position+=step;
-        case 3:     R_DrawLitSpanPixel(lit, position); position+=step;
-        case 2:     R_DrawLitSpanPixel(lit, position); position+=step;
-        case 1:     R_DrawLitSpanPixel(lit, position);
-    }
-}
-
-#ifdef PCFX_TEXTURE_PAGES
-static PCFX_OUTLINE_SPAN void R_DrawSpanLit32(unsigned int y, unsigned int x1, unsigned int x2,
-                            unsigned int position, unsigned int step,
-                            const byte* lit)
-{
-    rprof_sample();
-    unsigned int count = x2 - x1;
-    FB_span(x1, y);
-#ifdef PCFX_SPAN_C_REFERENCE
-    unsigned int blocks = count >> 2;
-    while (blocks--)
-    {
-        R_DrawLitSpanPixel32(lit, position); position += step;
-        R_DrawLitSpanPixel32(lit, position); position += step;
-        R_DrawLitSpanPixel32(lit, position); position += step;
-        R_DrawLitSpanPixel32(lit, position); position += step;
-    }
-    switch (count & 3)
-    {
-        case 3: R_DrawLitSpanPixel32(lit, position); position += step;
-        case 2: R_DrawLitSpanPixel32(lit, position); position += step;
-        case 1: R_DrawLitSpanPixel32(lit, position);
-    }
-#else
-    pcfx_span_lit32(count, position, step, lit);
-#endif
-}
-#endif
-#endif
-
-#ifndef GBA
-/* Pre-lit dense wall-column cache. Up to 512 entries retain substantially more
- * of the full-turn working set. Tight maps fall back to the proven 256 entries. */
-#ifdef PCFX_TEXTURE_PAGES
-#define LITWALL_MAX_SLOTS      512u
-#define LITWALL_MIN_SLOTS      256u
-#ifndef LITWALL_WAYS
-#define LITWALL_WAYS           4u
-#endif
-#define LITWALL_COLUMN_TEXELS  64u
-#define LITWALL_COLUMN_BYTES   (LITWALL_COLUMN_TEXELS * sizeof(litwall_pixel_t))
-/* Free zone that must survive BOTH render caches: the decompressed working set
- * the renderer churns during play.
- *
- * This is a measured cliff edge, not a guess.  A ballast sweep on E1M6
- * (2026-07-27, permanent PU_STATIC take at R_LitFlatLevelInit, litwall pinned at
- * 512) put whole-frame time at 50.2 ms with 222.7 KiB free, 50.2 with 198.7 --
- * and 71.0 ms with 190.7.  It is a step, not a slope: below the edge the wall
- * and plane phases both roughly double because lumps re-decompress mid-frame,
- * and it stays flat at ~71 ms however much further you go.  216 KiB is the
- * ~199 KiB edge plus a margin under one texture's worth of slack.
- *
- * Do not lower it to make a cache fit.  A cache is worth at most ~0.7 ms; going
- * over this edge costs 21. */
-#ifndef RENDER_HEAP_FLOOR
-#define RENDER_HEAP_FLOOR      (216u * 1024u)
-#endif
-#ifndef LITWALL_HEAP_FLOOR
-#define LITWALL_HEAP_FLOOR     RENDER_HEAP_FLOOR
-#endif
-/* What a full-size litwall block costs, so the lit-FLAT gate can reserve it
- * rather than grabbing the heap first and starving it (see R_LitFlatLevelInit). */
-#define LITWALL_MAX_BYTES      (LITWALL_MAX_SLOTS * LITWALL_COLUMN_BYTES + \
-                                LITWALL_MAX_SLOTS * sizeof(uint32_t) + \
-                                LITWALL_MAX_SLOTS / LITWALL_WAYS)
-/* A rapid in-place turn briefly exceeds the old 64-bake cutoff while the
- * rolling view warms, then settles around 43 bakes/frame with roughly 106
- * hits/frame on E1M6.  Disabling permanently after that transient discarded a
- * measured 16% whole-frame win.  Keep the guard for genuinely pathological
- * maps, above the observed 185-tuple turning peak. */
-#define LITWALL_THRASH_BAKES   192u
-#define LITWALL_THRASH_STRIKES 8
-
-static byte *litwall_block;
-static byte *litwall_data;
-static uint32_t *litwall_keys;
-static byte *litwall_repl;
-static int litwall_slots;
-static unsigned litwall_sets;
-static uint32_t lw_bakes, lw_bakes_prev;
-static int lw_strikes;
-#ifdef LITWALL_FORCE_OFF
-volatile int g_litwall_mode = 2;
-#else
-volatile int g_litwall_mode = 1;
-#endif
-
-static inline uint32_t R_LitWallKey(int lump, unsigned column,
-                                    const lighttable_t *cmap)
-{
-    unsigned cmap_id = (unsigned)(cmap - fullcolormap) >> 8;
-    /* Six cmap bits keep Doom's two special maps (32/33) distinct from normal
-     * light map 0/1 when a fixed colormap power-up is active. */
-    return ((uint32_t)(lump + 1) << 11) | ((cmap_id & 63u) << 5) |
-           (column & 31u);
-}
-
-static inline unsigned R_LitWallSet(uint32_t key)
-{
-    return (key ^ (key >> 7) ^ (key >> 14)) & (litwall_sets - 1);
-}
-
-static void R_LitWallLevelInit(void)
-{
-    if (litwall_block)
-        Z_Free(litwall_block);
-    litwall_block = litwall_data = NULL;
-    litwall_keys = NULL;
-    litwall_repl = NULL;
-    litwall_slots = 0;
-    litwall_sets = 0;
-    lw_bakes = lw_bakes_prev = 0;
-    lw_strikes = 0;
-
-    /* Both ablation builds retain identical code/layout; only the non-zero data
-     * initializer differs, so one saved state is valid for bit-exact A/B runs. */
-    unsigned slots = LITWALL_MAX_SLOTS;
-    while (g_litwall_mode != 2 && slots >= LITWALL_MIN_SLOTS)
-    {
-        const unsigned sets = slots / LITWALL_WAYS;
-        const unsigned data_bytes = slots * LITWALL_COLUMN_BYTES;
-        const unsigned key_bytes = slots * sizeof(uint32_t);
-        const unsigned repl_bytes = sets;
-        const unsigned need = data_bytes + key_bytes + repl_bytes;
-        if (Z_LargestFreeBlock() >= need &&
-            Z_TotalFree() >= need + LITWALL_HEAP_FLOOR)
-        {
-            litwall_block = Z_Malloc((int)need, PU_CACHE,
-                                     (void **)&litwall_block);
-            if (litwall_block)
-            {
-                litwall_data = litwall_block;
-                litwall_keys = (uint32_t *)(litwall_data + data_bytes);
-                litwall_repl = (byte *)litwall_keys + key_bytes;
-                litwall_slots = (int)slots;
-                litwall_sets = sets;
-                memset(litwall_repl, 0, repl_bytes);
-                memset(litwall_keys, 0, key_bytes);
-                break;
-            }
-        }
-        slots >>= 1;
-    }
-}
-
-static void R_LitWallFrameCheck(void)
-{
-    if (g_litwall_mode == 2)
-    {
-        litwall_slots = 0;
-        if (litwall_block)
-            Z_Free(litwall_block);
-        return;
-    }
-    if (!litwall_slots)
-        return;
-    uint32_t baked = lw_bakes - lw_bakes_prev;
-    lw_bakes_prev = lw_bakes;
-    if (baked > LITWALL_THRASH_BAKES)
-    {
-        if (++lw_strikes >= LITWALL_THRASH_STRIKES)
-        {
-            litwall_slots = 0;
-            if (litwall_block)
-                Z_Free(litwall_block);
-        }
-    }
-    else
-        lw_strikes = 0;
-}
-
-static __attribute__((noinline,cold)) const litwall_pixel_t *
-R_BakeLitWallColumn(uint32_t key, unsigned set,
-                    const lighttable_t *cmap, const byte *source)
-{
-    unsigned base = set * LITWALL_WAYS;
-#ifdef SERIAL_LOG
-    g_rp_wall_lit_misses++;
-    g_rp_wall_lit_bakes++;
-#endif
-    lw_bakes++;
-    unsigned slot = base + (litwall_repl[set]++ & (LITWALL_WAYS - 1));
-
-    if (litwall_keys[slot])
-    {
-#ifdef SERIAL_LOG
-        g_rp_wall_lit_evictions++;
-#endif
-    }
-
-    litwall_pixel_t *dst = (litwall_pixel_t *)
-        (litwall_data + slot * LITWALL_COLUMN_BYTES);
-    pcfx_bake_litwall64(source, cmap, dst);
-    litwall_keys[slot] = key;
-    return dst;
-}
-
-/* Deliberately NOT inlined into R_DrawSegTextureColumn.  The dispatcher is
- * placed by platform/icache.ld into the seg loop's cache shadow, where only
- * 194 bytes are free of R_RenderSegLoop's 830-byte generated loop; inlining
- * this hash/tag-compare/replace body pushed the dispatcher to 0x166 bytes, so
- * 354 of them collided with the loop and the two evicted each other once per
- * wall column.  Out of line the dispatcher is 0x0f4 bytes: still larger than
- * the window, but the collision drops from 354 bytes to 244, and the extra
- * call is paid only by the ~19% of columns that miss the cache.  Worth
- * 1.14 ms/frame on the E1M6 automove benchmark. */
-static __attribute__((noinline)) const litwall_pixel_t *
-R_GetLitWallColumn(int lump, unsigned column, const lighttable_t *cmap,
-                   const byte *source)
-{
-    if (!litwall_block)
-    {
-        litwall_slots = 0;
-        return NULL;
-    }
-
-    uint32_t key = R_LitWallKey(lump, column, cmap);
-    unsigned set = R_LitWallSet(key);
-    unsigned base = set * LITWALL_WAYS;
-    for (unsigned way = 0; way < LITWALL_WAYS; way++)
-    {
-        unsigned slot = base + way;
-        if (litwall_keys[slot] == key)
-        {
-#ifdef SERIAL_LOG
-            g_rp_wall_lit_hits++;
-#endif
-            return (const litwall_pixel_t *)
-                (litwall_data + slot * LITWALL_COLUMN_BYTES);
-        }
-    }
-    return R_BakeLitWallColumn(key, set, cmap, source);
-}
-#endif
-
-// Pre-lit flat cache. A flat span's hot pixel is bound by TWO dependent external
-// loads: source[texel] then colormap[that] (see R_DrawSpanPixel). We bake the
-// depth-lit palette INDEX (low byte of colormap[flat[i]]) into an 8-bit lit-flat
-// once per (flat-lump, colormap) pair, so the span loop becomes ONE load + store
-// (R_DrawSpanLit re-doubles via FB_puti). Output is bit-identical.
-//
-// The cache is persistent across frames, so a bake amortizes over every frame
-// that reuses that (flat,colormap) pair. A single E1M6 frame's working set is
-// ~34-40 distinct pairs (measured), so the slot count must cover a whole frame
-// or it thrashes (re-bakes every frame) — 8 slots thrash even on a static view
-// (~31 bakes/frame); 48 slots hold the measured complete E1M6 turning set.
-//
-// The buffer comes from the ZONE, not a static .bss array: a static array this
-// size gets laid across the V810 __gp pointer, and baking it overwrites the
-// gp-relative-addressed libc/liberis globals (hard hang). Zone memory sits above
-// the gp window.
-//
-// SIZING IS DYNAMIC AND PER-LEVEL. The cache must cover a whole frame's working
-// set or it thrashes (re-bakes 4096 texels/miss) — worse than the 2-load draw.
-// A full LITFLAT_MAX_SLOTS cache is 256 KB for original 64x64 flats, or 128 KB
-// for the generated 32x64 PC-FX pages. R_LitFlatLevelInit() grabs it at level
-// load ONLY if the free heap allows while leaving the gameplay-decompress floor
-// intact; tighter maps fall back to the 2-load drawer with no correctness cost.
-//
-// It is deliberately an owner-tracked PU_CACHE block, not pinned PU_LEVEL.
-// Gameplay texture/patch decompression can fragment the nominal reserve until
-// Z_TotalFree() is ample but no single hole is large enough. In that situation
-// Z_Malloc must be able to purge this optional optimization. Z_Free then
-// clears litflat_data through the owner pointer; the next plane notices and
-// permanently falls back to the ordinary two-load span path for this level.
-// A runtime thrash guard also disables the lit path if a map's set exceeds it.
-#ifndef LITFLAT_MAX_SLOTS
-#define LITFLAT_MAX_SLOTS   64
-#endif
-#define LITFLAT_TEXELS      4096        // original 64*64 flat
-/* Worth having where it fits (E1M1 keeps all 64 slots), but do NOT go hunting for
- * heap to make it fit E1M6.  Measured 2026-07-27 on the automove benchmark:
- *   - the cache itself is worth ~0.67 ms -- E1M1 65.60 with it, 66.27 with
- *     -DLITFLAT_FORCE_OFF.  The 15.8%-of-all-cycles pcfx_span32 profile bucket
- *     badly overstates it.
- *   - on E1M6 no size that fits is a win.  64 slots starve the wall cache
- *     (57.3 ms); 56 slots + litwall 256 measured 53.1; 48 slots 54.1; 40 slots
- *     53.0 (re-bake storm, lf_bakes 396 -> 2567); against 51.5 with it off.
- *   - buying the heap for it by shrinking the resident image costs more than it
- *     returns -- see the table in src/z_zone.c.
- * Keep at least LITFLAT_HEAP_FLOOR free after grabbing it. */
-/* The lit-flat cache is allocated BEFORE the lit-wall cache, so its floor has to
- * cover the wall block as well as the decompression reserve -- otherwise a map
- * with just enough heap for one cache takes the flat cache (worth ~0.7 ms) and
- * leaves the wall cache (worth far more) disabled.  That is exactly what
- * happened on E1M6 the moment the zone grew: litflat_slots 64, litwall_slots 0,
- * 50.2 -> 57.3 ms/frame. */
-#ifndef LITFLAT_HEAP_FLOOR
-#ifdef LITWALL_MAX_BYTES
-#define LITFLAT_HEAP_FLOOR  (RENDER_HEAP_FLOOR + LITWALL_MAX_BYTES)
-#else   /* no dense pages -> no lit-wall cache to reserve for */
-#define LITFLAT_HEAP_FLOOR  (224u * 1024u)
-#endif
-#endif
-// If a frame bakes more than this many flats, the map's working set exceeds the
-// cache (thrash). A short run of such frames disables the lit path for the level.
-#define LITFLAT_THRASH_BAKES  16
-#define LITFLAT_THRASH_STRIKES 8
-
-// Stored as 8-bit LIT INDICES (colormap[flat[i]] is a pre-doubled fat-pixel word;
-// its low byte is the palette index). Half the RAM of storing the 16-bit word, so
-// more maps afford the full cache; R_DrawSpanLit re-doubles via FB_puti (identical
-// output, +1 shift/or per pixel — cheaper than the RAM load it removes).
-static byte *litflat_data;              // [litflat_slots][litflat_stride], zone
-static unsigned litflat_stride;         // 2048 for PC-FX builds, otherwise 4096
-static int litflat_lump[LITFLAT_MAX_SLOTS];
-static const lighttable_t* litflat_cmap[LITFLAT_MAX_SLOTS];
-#ifdef PCFX_TEXTURE_PAGES
-static byte litflat_pcfx32[LITFLAT_MAX_SLOTS];
-#endif
-#define LITFLAT_HASH_SIZE 128            // 2x slots; power of two
-static signed char litflat_hash[LITFLAT_HASH_SIZE]; // -1 empty, -2 tombstone, else slot
-static unsigned int litflat_next;
-static int litflat_slots;               // 0 = disabled (2-load fallback) this level
-static uint32_t lf_bakes, lf_bakes_prev;
-static int lf_strikes;
-static int s_flatlump;                  // current visplane's flat lump number
-static int litflat_last_lump;
-static const lighttable_t *litflat_last_cmap;
-static const byte *litflat_last_result;
-#ifdef PCFX_TEXTURE_PAGES
-static boolean litflat_last_pcfx32;
-#endif
-
-#ifdef PCFX_TEXTURE_PAGES
-/* Exact previous-frame plane-span replay.  Static views repeatedly submit the
- * same (geometry, mapping, flat, light) spans; recomputing 20K texture
- * coordinates for those spans is wasted work.  Cache the final doubled 16-bit
- * words and replay them through direct KRAM writes.
- * Any descriptor mismatch switches the rest of the frame to record mode, so
- * moving geometry never consumes stale pixels and refreshes the next frame's
- * cache in-place. */
+/* One optional zone block holds what the stationary-background replay below
+ * needs: the opaque picture, and the openings and masked posts in front of it. */
 #define PLANESPAN_CACHE_MAX_SPANS 512u
-#define PLANESPAN_CACHE_PIXELS    (SCREENWIDTH * (SCREENHEIGHT - ST_SCALED_HEIGHT))
+#define PLANESPAN_CACHE_PIXELS    (SCREENWIDTH * VIEWROWS)
 #define PLANESPAN_CACHE_HEAP_FLOOR (128u * 1024u)
 
 typedef struct
@@ -2293,19 +1848,6 @@ typedef struct
 static byte *planespan_cache_block;
 static planespan_cache_desc_t *planespan_cache_desc;
 static unsigned short *planespan_cache_pixels;
-static unsigned planespan_cached_spans;
-static unsigned planespan_cached_pixels;
-static unsigned planespan_frame_spans;
-static unsigned planespan_frame_pixels;
-static boolean planespan_cache_valid;
-static boolean planespan_cache_replay;
-static boolean planespan_cache_failed;
-static boolean planespan_cache_bypass;
-static boolean planespan_have_view;
-static fixed_t planespan_last_viewx;
-static fixed_t planespan_last_viewy;
-static fixed_t planespan_last_viewz;
-static angle_t planespan_last_viewangle;
 #ifdef PLANESPAN_CACHE_FORCE_OFF
 volatile int g_planespan_cache_mode = 0;
 #else
@@ -2627,7 +2169,7 @@ static boolean R_FrameBgMaskedRecordPost(const draw_column_vars_t *dcvars)
     FB_col((unsigned)dcvars->x, (unsigned)dcvars->yl);
     for (unsigned i = 0; i < count; i++)
     {
-        uint16_t pixel = colormap[source[frac >> COLBITS]];
+        uint16_t pixel = LIT_TEXEL(colormap, source[frac >> COLBITS]);
         record[i] = pixel;
         FB_put(pixel);
         frac += fracstep;
@@ -2934,8 +2476,6 @@ static void R_PlaneSpanCacheInit(void)
     planespan_cache_pixels = NULL;
     frame_bg_pixels = NULL;
     frame_bg_openings = NULL;
-    planespan_cache_valid = false;
-    planespan_have_view = false;
     frame_bg_valid = false;
     frame_bg_have_last_view = false;
     frame_bg_recording = false;
@@ -2978,123 +2518,21 @@ static void R_PlaneSpanCacheInit(void)
     }
 }
 
-static inline void R_PlaneSpanCacheBegin(void)
-{
-    if (!planespan_cache_block)
-    {
-        planespan_cache_desc = NULL;
-        planespan_cache_pixels = NULL;
-        planespan_cache_valid = false;
-    }
-    planespan_frame_spans = 0;
-    planespan_frame_pixels = 0;
-#ifndef PCFX_SPAN_C_REFERENCE
-    if (g_pcfx_frame_bg_mode && frame_bg_recording)
-    {
-        /* The shared pixel store contains a row-major opaque background, not
-         * span-order data.  Normal frames use the fast uncached assembly span
-         * kernel; matching frames replay the whole background instead. */
-        planespan_cache_bypass = true;
-        planespan_cache_replay = false;
-        planespan_cache_failed = !planespan_cache_block;
-        return;
-    }
-#endif
-    planespan_cache_bypass = planespan_have_view &&
-        (viewx != planespan_last_viewx || viewy != planespan_last_viewy ||
-         viewz != planespan_last_viewz || viewangle != planespan_last_viewangle);
-    planespan_last_viewx = viewx;
-    planespan_last_viewy = viewy;
-    planespan_last_viewz = viewz;
-    planespan_last_viewangle = viewangle;
-    planespan_have_view = true;
-    planespan_cache_replay = planespan_cache_valid && !planespan_cache_bypass;
-    planespan_cache_failed = !planespan_cache_block;
-}
-
-static inline void R_PlaneSpanCacheEnd(void)
-{
-    /* Do not spend a moving frame populating data that the next camera pose
-     * cannot reuse.  Keep the old stable-view cache; the first stationary
-     * frame will replace it after its exact descriptor mismatch. */
-    if (planespan_cache_bypass)
-        return;
-    if (planespan_cache_failed)
-    {
-        planespan_cache_valid = false;
-        return;
-    }
-    planespan_cached_spans = planespan_frame_spans;
-    planespan_cached_pixels = planespan_frame_pixels;
-    planespan_cache_valid = true;
-}
-
-/* 1 = replay cached words, 0 = record freshly sampled words, -1 = bypass. */
-static inline int R_PlaneSpanCacheProbe(unsigned y, unsigned x1,
-                                        unsigned count, unsigned position,
-                                        unsigned step, const byte *lit,
-                                        const lighttable_t *cmap,
-                                        const unsigned short **cached,
-                                        unsigned short **record)
-{
-    if (planespan_cache_bypass)
-        return -1;
-    if (planespan_cache_failed || count > 255u ||
-        planespan_frame_spans >= PLANESPAN_CACHE_MAX_SPANS ||
-        planespan_frame_pixels + count > PLANESPAN_CACHE_PIXELS)
-    {
-        planespan_cache_failed = true;
-        planespan_cache_replay = false;
-        return -1;
-    }
-
-    planespan_cache_desc_t *desc =
-        &planespan_cache_desc[planespan_frame_spans];
-    unsigned short *pixels = planespan_cache_pixels + planespan_frame_pixels;
-    boolean hit = planespan_cache_replay &&
-                  planespan_frame_spans < planespan_cached_spans &&
-                  planespan_frame_pixels + count <= planespan_cached_pixels &&
-                  desc->position == position && desc->step == step &&
-                  desc->lit == lit && desc->cmap == cmap &&
-                  desc->lump == s_flatlump && desc->y == y &&
-                  desc->x1 == x1 && desc->count == count;
-
-    if (!hit)
-    {
-        planespan_cache_replay = false;
-        desc->position = position;
-        desc->step = step;
-        desc->lit = lit;
-        desc->cmap = cmap;
-        desc->lump = s_flatlump;
-        desc->y = (uint16_t)y;
-        desc->x1 = (uint8_t)x1;
-        desc->count = (uint8_t)count;
-        *record = pixels;
-    }
-    else
-        *cached = pixels;
-
-    planespan_frame_spans++;
-    planespan_frame_pixels += count;
-    return hit ? 1 : 0;
-}
-
 #endif
 
 // Called at the END of P_SetupLevel (heap fully committed). W_PrecacheReserve
 // purges PU_CACHE before the next map, and the explicit free also makes this
 // routine safe if it is ever called twice without that transition cleanup.
-void R_LitFlatLevelInit(void)
+void R_RenderCacheLevelInit(void)
 {
 #ifdef SERIAL_LOG
-    /* Allocate permanent profiler storage before the purgeable render caches;
-     * a first-frame PU_STATIC allocation would otherwise evict them. */
+    /* Allocate permanent profiler storage before the purgeable render cache;
+     * a first-frame PU_STATIC allocation would otherwise evict it. */
     R_ProfileEnsureStorage();
 #endif
 #ifdef DEV_HEAP_BALLAST_KB
     /* Measurement scaffold: permanently take DEV_HEAP_BALLAST_KB of zone right
-     * where the render caches are sized, so a sweep maps how whole-frame time
+     * where the render cache is sized, so a sweep maps how whole-frame time
      * responds to free heap WITHOUT changing any renderer code path.  Only ever
      * compiled into a bench build. */
     {
@@ -3103,369 +2541,49 @@ void R_LitFlatLevelInit(void)
             ballast = Z_Malloc(DEV_HEAP_BALLAST_KB * 1024, PU_STATIC, NULL);
     }
 #endif
-    if (litflat_data)
-        Z_Free(litflat_data);
-    litflat_data = NULL;
-    litflat_slots = 0;
-    litflat_next = 0;
-    litflat_last_lump = -1;
-    litflat_last_cmap = NULL;
-    litflat_last_result = NULL;
-    lf_bakes = lf_bakes_prev = 0;
-    lf_strikes = 0;
-    memset(litflat_hash, -1, sizeof(litflat_hash));
-
-    /* A dense PC-FX flat is 32x64, so each pre-lit entry needs only 2 KB. Mixed
-     * WADs may still contain original 64x64 fallback flats; those simply use the
-     * normal two-load drawer and never enter this dense cache. */
-    litflat_stride = LITFLAT_TEXELS;
 #ifdef PCFX_TEXTURE_PAGES
-    litflat_stride = PCFX_PAGE_BYTES;
-#endif
-
-    unsigned flat_slots = LITFLAT_MAX_SLOTS;
-    /* Translation exercises more distance-light tuples than an in-place turn.
-     * Retain all 64 flat entries and let the independently gated wall cache
-     * choose its 256-column fallback on memory-tight maps.  The mixed-movement
-     * benchmark showed that avoiding 2 KiB flat rebakes outweighs the larger
-     * wall cache in actual forward/reverse movement. */
-    unsigned need = flat_slots * litflat_stride;
-    // One contiguous block for the cache, AND enough left over for gameplay decode.
-#ifdef LITFLAT_FORCE_OFF
-    if (0)
-#else
-    if (Z_LargestFreeBlock() >= need && Z_TotalFree() >= need + LITFLAT_HEAP_FLOOR)
-#endif
-    {
-        litflat_data = Z_Malloc((int)need, PU_CACHE, (void **)&litflat_data);
-        if (litflat_data)
-        {
-            litflat_slots = (int)flat_slots;
-            for(int i = 0; i < litflat_slots; i++)
-                litflat_lump[i] = -1;   // no real lump is < 0 -> every slot misses
-        }
-    }
-#ifdef PCFX_TEXTURE_PAGES
-    R_LitWallLevelInit();
     R_PlaneSpanCacheInit();
 #endif
 }
 
-// Once per rendered frame: if the level is sustaining a high bake rate the cache
-// is thrashing (working set > slots), so drop to the 2-load drawer for good.
-void R_LitFlatFrameCheck(void)
+/* Computes the span of row y from spanstart[y] to x2 (exclusive).  A leaf, with
+ * its state in the low page: every other table it reads costs a DRAM page. */
+static __attribute__((noinline)) void
+R_MapPlane(unsigned int y, unsigned int x2)
 {
-    if (!litflat_slots) return;
-    uint32_t baked = lf_bakes - lf_bakes_prev;
-    lf_bakes_prev = lf_bakes;
-    if (baked > LITFLAT_THRASH_BAKES)
-    {
-        if (++lf_strikes >= LITFLAT_THRASH_STRIKES)
-            litflat_slots = 0;          // disable for the rest of the level
-    }
-    else
-        lf_strikes = 0;
-}
-
-#ifdef PCFX_TEXTURE_PAGES
-static inline unsigned R_LitFlatHash(int lump, const lighttable_t* cmap,
-                                     boolean pcfx32)
-#else
-static inline unsigned R_LitFlatHash(int lump, const lighttable_t* cmap)
-#endif
-{
-    /* Colormaps are 256 16-bit entries = 512-byte aligned steps. Shifting the
-     * pointer by nine exposes the light-table number instead of hashing zeros. */
-    unsigned h = (unsigned)lump * 33u ^ (unsigned)((uintptr_t)cmap >> 9);
-#ifdef PCFX_TEXTURE_PAGES
-    h ^= (unsigned)pcfx32 << 6;
-#endif
-    return h & (LITFLAT_HASH_SIZE - 1);
-}
-
-#ifdef PCFX_TEXTURE_PAGES
-static inline boolean R_LitFlatMatches(int slot, int lump,
-                                       const lighttable_t* cmap, boolean pcfx32)
-#else
-static inline boolean R_LitFlatMatches(int slot, int lump,
-                                       const lighttable_t* cmap)
-#endif
-{
-    return litflat_lump[slot] == lump && litflat_cmap[slot] == cmap
-#ifdef PCFX_TEXTURE_PAGES
-        && litflat_pcfx32[slot] == (byte)pcfx32
-#endif
-        ;
-}
-
-#ifdef PCFX_TEXTURE_PAGES
-static __attribute__((noinline,cold)) const byte *
-R_BakeLitFlat(int lump, const lighttable_t *cmap, const byte *src,
-              boolean pcfx32)
-#else
-static __attribute__((noinline,cold)) const byte *
-R_BakeLitFlat(int lump, const lighttable_t *cmap, const byte *src)
-#endif
-{
-    unsigned slot = litflat_next;
-    if (++litflat_next >= (unsigned)litflat_slots)
-        litflat_next = 0;
-    lf_bakes++;
-
-    if (litflat_lump[slot] >= 0)
-    {
-        unsigned oldhash = R_LitFlatHash(litflat_lump[slot], litflat_cmap[slot]
-#ifdef PCFX_TEXTURE_PAGES
-                                         , litflat_pcfx32[slot]
-#endif
-                                         );
-        for (unsigned probes = 0; probes < LITFLAT_HASH_SIZE; probes++)
-        {
-            int oldslot = litflat_hash[oldhash];
-            if (oldslot == -1)
-                break;
-            if (oldslot == (int)slot)
-            {
-                litflat_hash[oldhash] = -2;
-                break;
-            }
-            oldhash = (oldhash + 1) & (LITFLAT_HASH_SIZE - 1);
-        }
-    }
-
-    byte *dst = litflat_data + slot * litflat_stride;
-#ifdef PCFX_TEXTURE_PAGES
-    const unsigned texels = pcfx32 ? PCFX_PAGE_BYTES : LITFLAT_TEXELS;
-#else
-    const unsigned texels = LITFLAT_TEXELS;
-#endif
-    if (texels > litflat_stride)
-        return NULL;
-#ifdef PCFX_TEXTURE_PAGES
-    if (!pcfx32 && litflat_stride < LITFLAT_TEXELS)
-        return NULL;
-#endif
-#if defined(PCFX_TEXTURE_PAGES) && !defined(PCFX_FLAT_BAKE_C_REFERENCE)
-    if (pcfx32)
-    {
-        pcfx_bake_litflat2048(src, cmap, dst);
-#ifdef PCFX_FLAT_BAKE_VERIFY
-        for (unsigned i = 0; i < texels; i++)
-            if (dst[i] != (byte)cmap[src[i]])
-                I_Error("PCFX flat bake mismatch");
-#endif
-    }
-    else
-#endif
-        for (unsigned i = 0; i < texels; i++)
-            dst[i] = (byte)cmap[src[i]];
-
-    litflat_lump[slot] = lump;
-    litflat_cmap[slot] = cmap;
-#ifdef PCFX_TEXTURE_PAGES
-    litflat_pcfx32[slot] = (byte)pcfx32;
-#endif
-
-    unsigned hash = R_LitFlatHash(lump, cmap
-#ifdef PCFX_TEXTURE_PAGES
-                                  , pcfx32
-#endif
-                                  );
-    int first_tombstone = -1;
-    int insert_at = -1;
-    for (unsigned probes = 0; probes < LITFLAT_HASH_SIZE; probes++)
-    {
-        int entry = litflat_hash[hash];
-        if (entry == -2 && first_tombstone < 0)
-            first_tombstone = (int)hash;
-        else if (entry == -1)
-        {
-            insert_at = first_tombstone >= 0 ? first_tombstone : (int)hash;
-            break;
-        }
-        hash = (hash + 1) & (LITFLAT_HASH_SIZE - 1);
-    }
-    if (insert_at < 0)
-        insert_at = first_tombstone;
-    if (insert_at >= 0)
-        litflat_hash[insert_at] = (signed char)slot;
-    return dst;
-}
-
-#ifdef PCFX_TEXTURE_PAGES
-static inline __attribute__((always_inline)) const byte*
-R_GetLitFlat(int lump, const lighttable_t* cmap, const byte* src, boolean pcfx32)
-#else
-static inline __attribute__((always_inline)) const byte*
-R_GetLitFlat(int lump, const lighttable_t* cmap, const byte* src)
-#endif
-{
-    // An unrelated W_CacheLumpNum/Z_Malloc may have purged the optional block
-    // since the preceding plane. Its owner pointer is cleared by Z_Free.
-    if (!litflat_data)
-    {
-        litflat_slots = 0;
-        return NULL;
-    }
-
-    /* R_MakeSpans emits neighbouring rows of one visplane consecutively, and
-     * Doom's distance lighting maps many adjacent rows to the same colormap.
-     * Avoid hashing and probing static metadata again for the common identical
-     * (flat, light) tuple. */
-    if (lump == litflat_last_lump && cmap == litflat_last_cmap
-#ifdef PCFX_TEXTURE_PAGES
-        && pcfx32 == litflat_last_pcfx32
-#endif
-       )
-        return litflat_last_result;
-
-#ifdef PCFX_TEXTURE_PAGES
-    /* A 64x64 fallback does not fit a 2 KB dense slot. It remains correct on the
-     * existing two-load span path while generated 32x64 flats use this cache. */
-    if (!pcfx32 && litflat_stride < LITFLAT_TEXELS)
-        return NULL;
-#endif
-
-    unsigned hash = R_LitFlatHash(lump, cmap
-#ifdef PCFX_TEXTURE_PAGES
-                                  , pcfx32
-#endif
-                                  );
-    for (unsigned probes = 0; probes < LITFLAT_HASH_SIZE; probes++)
-    {
-        int slot = litflat_hash[hash];
-        if (slot == -1)
-            break;
-        if (slot >= 0 && R_LitFlatMatches(slot, lump, cmap
-#ifdef PCFX_TEXTURE_PAGES
-                                           , pcfx32
-#endif
-                                           ))
-        {
-            litflat_last_lump = lump;
-            litflat_last_cmap = cmap;
-#ifdef PCFX_TEXTURE_PAGES
-            litflat_last_pcfx32 = pcfx32;
-#endif
-            return litflat_last_result =
-                litflat_data + (unsigned)slot * litflat_stride;
-        }
-        hash = (hash + 1) & (LITFLAT_HASH_SIZE - 1);
-    }
-
-    const byte *result = R_BakeLitFlat(lump, cmap, src
-#ifdef PCFX_TEXTURE_PAGES
-                         , pcfx32
-#endif
-                         );
-    litflat_last_lump = lump;
-    litflat_last_cmap = cmap;
-#ifdef PCFX_TEXTURE_PAGES
-    litflat_last_pcfx32 = pcfx32;
-#endif
-    return litflat_last_result = result;
-}
-#endif
-
-static void R_MapPlane(unsigned int y, unsigned int x1, unsigned int x2, draw_span_vars_t *dsvars)
-{
-#ifdef SERIAL_LOG
-    int profile_plane = R_ProfileSample(&rprof_plane_sample_seq);
-    uint64_t profile_plane_t0 = profile_plane ? itu_ticks() : 0;
-    uint64_t profile_plane_t1;
-    g_rp_plane_spans++;
-    /* Span drawers use x2 as an exclusive endpoint in this port. */
-    if (x2 > x1)
-        g_rp_plane_pixels += x2 - x1;
-#endif
-    const fixed_t distance = FixedMul(planeheight, yslope[y]);
-    dsvars->step = ((FixedMul(distance,basexscale) << 10) & 0xffff0000) | ((FixedMul(distance,baseyscale) >> 6) & 0x0000ffff);
+    const unsigned x1 = spanstart[y];
+    const fixed_t distance = FixedMul(planeheight, projtab.yslope[y]);
+    const unsigned step =
+        ((FixedMul(distance, LOW->basexscale) << 10) & 0xffff0000) |
+        ((FixedMul(distance, LOW->baseyscale) >> 6) & 0x0000ffff);
+    pcfx_run_t *r = LOW->run_next;
+    r->step = step;
+    r->cursor = LOW->run_span + FB_YOFFSET(y) + x1;
+    r->count = x2 - x1;
+    r->texels = LOW->planetexels;
 
     // diminished lighting: this row's colormap by depth into the plane
-#ifndef GBA
-    const byte* lit = NULL;
-#endif
-    if (planezlight)
+    const lighttable_t *colormap = LOW->planecolormap;
+    const lighttable_t *const *zl = LOW->planezlight;
+    if (zl)
     {
         unsigned int li = (unsigned int)distance >> LIGHTZSHIFT;
         if (li >= MAXLIGHTZ) li = MAXLIGHTZ - 1;
-        dsvars->colormap = planezlight[li];
-#ifndef GBA
-        // Pre-lit fast path (1 load/pixel), when this level has the cache. Only the
-        // diminished-light path is lit-flatted; the fixedcolormap (invuln) path
-        // keeps the 2-load drawer.
-        if (litflat_slots)
-#ifdef PCFX_TEXTURE_PAGES
-            lit = R_GetLitFlat(s_flatlump, dsvars->colormap, dsvars->source,
-                               dsvars->pcfx32);
-#else
-            lit = R_GetLitFlat(s_flatlump, dsvars->colormap, dsvars->source);
-#endif
-#endif
+        colormap = zl[li];
     }
+    r->colormap = colormap;
 
-    fixed_t length = FixedMul (distance, distscale[x1]);
-    angle_t angle = (viewangle + xtoviewangle[x1])>>ANGLETOFINESHIFT;
+    /* The point straight ahead in this row, and from there along the row: no angle,
+     * no table. */
+    const unsigned int xfrac = LOW->planex + FixedMul(LOW->planecos, distance);
+    const unsigned int yfrac = LOW->planey - FixedMul(LOW->planesin, distance);
 
-    // killough 2/28/98: Add offsets
-    unsigned int xfrac =  viewx + FixedMul(finecosine[angle], length);
-    unsigned int yfrac = -viewy - FixedMul(finesine[angle],   length);
-
-    dsvars->position = ((xfrac << 10) & 0xffff0000) | ((yfrac >> 6)  & 0x0000ffff);
-
+    r->position = (((xfrac << 10) & 0xffff0000) | ((yfrac >> 6)  & 0x0000ffff))
+                  + ((int)x1 - SCREENWIDTH/2) * step;
+    LOW->run_next = r + 1;
 #ifdef SERIAL_LOG
-    if (profile_plane)
-    {
-        profile_plane_t1 = itu_ticks();
-        g_rp_plane_setup += (uint32_t)(profile_plane_t1 - profile_plane_t0);
-    }
-#endif
-
-#ifndef GBA
-    if (lit)
-    {
-#ifdef PCFX_TEXTURE_PAGES
-        if (dsvars->pcfx32)
-        {
-            const unsigned count = x2 - x1;
-#ifndef PCFX_SPAN_C_REFERENCE
-            /* Exact whole-background replay supersedes the older sequential
-             * span recorder on stationary views. Moving views cannot reuse its
-             * descriptors, so submit the direct-KRAM leaf unconditionally. */
-            FB_span(x1, y);
-            pcfx_span_lit32(count, dsvars->position, dsvars->step, lit);
-#else
-            R_DrawSpanLit32(y, x1, x2, dsvars->position, dsvars->step, lit);
-#endif
-        }
-        else
-#endif
-            R_DrawSpanLit(y, x1, x2, dsvars->position, dsvars->step, lit);
-    }
-    else
-#endif
-#ifdef PCFX_TEXTURE_PAGES
-    if (dsvars->pcfx32)
-    {
-#ifdef PCFX_SPAN32_C_REFERENCE
-        R_DrawSpan32(y, x1, x2, dsvars);
-#else
-        /* Same shape as the lit path above: seat the cursor here and submit the
-         * run through the direct-KRAM leaf, so the hot drawer is a placed leaf
-         * rather than a .text function that shares icache lines with us. */
-        FB_span(x1, y);
-        pcfx_span32(x2 - x1, dsvars);
-#endif
-    }
-    else
-#endif
-        R_DrawSpan(y, x1, x2, dsvars);
-#ifdef SERIAL_LOG
-    if (profile_plane)
-    {
-        g_rp_plane_draw += (uint32_t)(itu_ticks() - profile_plane_t1);
-        g_rp_plane_samples++;
-    }
+    g_rp_plane_spans++;
+    g_rp_plane_pixels += x2 - x1;
 #endif
 }
 
@@ -3473,13 +2591,22 @@ static void R_MapPlane(unsigned int y, unsigned int x1, unsigned int x2, draw_sp
 // R_MakeSpans
 //
 
-static void R_MakeSpans(int x, unsigned int t1, unsigned int b1, unsigned int t2, unsigned int b2, draw_span_vars_t *dsvars)
+static __attribute__((noinline)) void
+R_MakeSpans(int x, unsigned int t1, unsigned int b1, unsigned int t2, unsigned int b2)
 {
     for (; t1 < t2 && t1 <= b1; t1++)
-        R_MapPlane(t1, spanstart[t1], x, dsvars);
+    {
+        R_MapPlane(t1, x);
+        if (LOW->run_next == LOW->run + PCFX_RUNS)
+            R_FlushRuns();
+    }
 
     for (; b1 > b2 && b1 >= t1; b1--)
-        R_MapPlane(b1, spanstart[b1], x, dsvars);
+    {
+        R_MapPlane(b1, x);
+        if (LOW->run_next == LOW->run + PCFX_RUNS)
+            R_FlushRuns();
+    }
 
     while (t2 < t1 && t2 <= b2)
         spanstart[t2++] = x;
@@ -3488,16 +2615,26 @@ static void R_MakeSpans(int x, unsigned int t1, unsigned int b1, unsigned int t2
         spanstart[b2--] = x;
 }
 
-
+/* Original 64x64 flats (no dense page): the same runs, another texture layout. */
+static void R_DrawSpans64(const pcfx_run_t *r, const pcfx_run_t *end)
+{
+    do
+    {
+        unsigned position = r->position;
+        king_kram_set_cursor(r->cursor, 1);
+        for (unsigned n = r->count; n; n--)
+        {
+            FB_put(LIT_TEXEL(r->colormap, r->texels[((position >> 4) & 0x0fc0) | (position >> 26)]));
+            position += r->step;
+        }
+    } while (++r != end);
+}
 
 // New function, by Lee Killough
 
 static void R_DoDrawPlane(visplane_t *pl)
 {
     register int x;
-    draw_column_vars_t dcvars;
-
-    R_SetDefaultDrawColumnVars(&dcvars);
 
     if (pl->minx <= pl->maxx)
     {
@@ -3525,55 +2662,54 @@ static void R_DoDrawPlane(visplane_t *pl)
         else
         {     // regular flat
 
-            draw_span_vars_t dsvars;
-
             // Raw 8bpp flat; R_MapPlane picks a per-row colormap from planezlight
             // so the floor/ceiling darkens with depth (was one flat colormap).
             {
-#ifdef PCFX_TEXTURE_PAGES
                 R_FrameBgMarkValue(frame_bg_flats, &frame_bg_num_flats,
                                    FRAME_BG_MAX_FLATS, pl->picnum);
-#endif
                 int flatnum = flattranslation[pl->picnum];
-                int original = _g->firstflat + flatnum;
-#ifdef PCFX_TEXTURE_PAGES
                 int optimized = pcfx_flatlumps[flatnum];
-                int _fl = optimized >= 0 ? optimized : original;
-#else
-                int _fl = original;
-#endif
-#ifndef GBA
-                s_flatlump = _fl;       // key for the per-row lit-flat cache
-#endif
-#ifdef PCFX_TEXTURE_PAGES
-                dsvars.pcfx32 = optimized >= 0;
-                dsvars.source = dsvars.pcfx32
-                    ? R_PCFCachedPage(_fl, true) : W_CacheLumpNum(_fl);
-#else
-                dsvars.source = W_CacheLumpNum(_fl);
-#endif
+                if (optimized >= 0)
+                    LOW->planetexels = R_PCFCachedPage(optimized, true);
+                else
+                {
+                    R_FlushRuns();
+                    LOW->run_draw = R_DrawSpans64;
+                    LOW->planetexels = W_CacheLumpNum(_g->firstflat + flatnum);
+                }
             }
 
-            if (fixedcolormap)
-            {
-                planezlight = NULL;
-                dsvars.colormap = fixedcolormap;
-            }
-            else
-            {
-                planezlight = zlight[R_LightNum(pl->lightlevel)];
-                dsvars.colormap = planezlight[MAXLIGHTZ - 1];
-            }
+            LOW->planecolormap = fixedcolormap;
+            LOW->planezlight = fixedcolormap ? NULL
+                                             : zlight[R_LightNum(pl->lightlevel)];
 
-            planeheight = D_abs(pl->height-viewz);
+            planeheight = D_abs(pl->height-view_z);
 
             const int stop = pl->maxx + 1;
 
-            pl->top[pl->minx-1] = pl->top[stop] = 0xff; // dropoff overflow
-
+            /* A column outside the plane has top 0xff, and then its bottom does
+             * not matter. */
+            unsigned t1 = 0xff, b1 = 0;
             for (x = pl->minx ; x <= stop ; x++)
             {
-                R_MakeSpans(x,pl->top[x-1],pl->bottom[x-1], pl->top[x],pl->bottom[x], &dsvars);
+                unsigned t2 = 0xff, b2 = 0;
+                if (x != stop)
+                {
+                    t2 = pl->top[x];
+                    b2 = pl->bottom[x];
+                }
+                if (t1 != t2 || b1 != b2)
+                {
+                    R_MakeSpans(x, t1, b1, t2, b2);
+                    t1 = t2;
+                    b1 = b2;
+                }
+            }
+
+            if (LOW->run_draw != pcfx_draw_spans)
+            {
+                R_FlushRuns();
+                LOW->run_draw = pcfx_draw_spans;
             }
         }
     }
@@ -3596,7 +2732,7 @@ static void R_DoDrawPlane(visplane_t *pl)
 
 static fixed_t R_ScaleFromGlobalAngle(angle_t visangle)
 {
-  int     anglea = ANG90 + (visangle-viewangle);
+  int     anglea = ANG90 + (visangle-view_angle);
   int     angleb = ANG90 + (visangle-rw_normalangle);
 
   int     den = FixedMul(rw_distance, finesine[anglea>>ANGLETOFINESHIFT]);
@@ -3640,8 +2776,8 @@ static void R_ProjectSprite (mobj_t* thing, int lightlevel)
     const fixed_t fy = thing->y;
     const fixed_t fz = thing->z;
 
-    const fixed_t tr_x = fx - viewx;
-    const fixed_t tr_y = fy - viewy;
+    const fixed_t tr_x = fx - view_x;
+    const fixed_t tr_y = fy - view_y;
 
     const fixed_t tz = FixedMul(tr_x,viewcos)-(-FixedMul(tr_y,viewsin));
 
@@ -3727,7 +2863,7 @@ static void R_ProjectSprite (mobj_t* thing, int lightlevel)
     vis->gx = fx;
     vis->gy = fy;
     vis->gz = fz;
-    vis->texturemid = (fz + (SHORT(patch->topoffset) << FRACBITS)) - viewz;
+    vis->texturemid = (fz + (SHORT(patch->topoffset) << FRACBITS)) - view_z;
     vis->x1 = x1 < 0 ? 0 : x1;
     vis->x2 = x2 >= SCREENWIDTH ? SCREENWIDTH-1 : x2;
 
@@ -4048,235 +3184,75 @@ static const byte* R_ComposeColumn(const unsigned int texture, const texture_t* 
     return colcache;
 }
 
-#ifdef PCFX_TEXTURE_PAGES
-typedef struct
-{
-    const lighttable_t *cmap;
-    const litwall_pixel_t *lit;
-    unsigned column;
-} litwall_last_t;
-
-typedef struct
-{
-    const texture_t *tex;
-    const byte *page;
-    litwall_last_t lit;
-    fixed_t scaled_texturemid;
-} segtexture_t;
-
-#ifndef PCFX_DEFER_WALL_PREP_INIT
-#define PCFX_DEFER_WALL_PREP_INIT 0
-#endif
-/* Retain the data symbol used by old profiling scripts, but make the ablation
- * a compile-time choice.  The dispatcher now has an explicit cache-shaped
- * section, so carrying the never-taken release branch only bloats its live
- * cache footprint.  Initializer 1 remains the behavioral ablation. */
-volatile int g_pcfx_defer_wall_prep
-    __attribute__((section(".data.pcfx_defer_wall_prep"))) =
-    PCFX_DEFER_WALL_PREP_INIT;
-#endif
-
-/* Keep the legacy composer as cold compatibility code and, on PC-FX, as a
- * layout anchor for the ordinary renderer text.  The dense-only dispatcher
- * below has no reference or run-time branch to it. */
-static __attribute__((noinline,cold,unused)) void
-R_PrepareGenericSegTextureColumn(unsigned int texture, const texture_t *tex,
-                                 int texcolumn, draw_column_vars_t *dcvars);
-
-static __attribute__((noinline,hot)) void
-#ifdef PCFX_TEXTURE_PAGES
-R_DrawSegTextureColumn(segtexture_t *seg,
-#else
-R_DrawSegTextureColumn(unsigned int texture, const texture_t* tex,
-#endif
-                                   int texcolumn, draw_column_vars_t* dcvars)
-{
-#ifdef PCFX_TEXTURE_PAGES
-    const texture_t *tex = seg->tex;
-    litwall_last_t *lit_ref = &seg->lit;
-#if PCFX_DEFER_WALL_PREP_INIT
-    if (!dcvars->iscale)
-    {
-        dcvars->iscale = FixedReciprocal((unsigned)rw_scale);
-        if (walllights)
-        {
-            int li = (int)(rw_scale >> LIGHTSCALESHIFT);
-            if (li >= MAXLIGHTSCALE) li = MAXLIGHTSCALE - 1;
-            else if (li < 0) li = 0;
-            dcvars->colormap = walllights[li];
-        }
-    }
-#endif
-#endif
-#ifdef SERIAL_LOG
-    g_rp_wall_columns++;
-    int profile_sample = R_ProfileSample(&rprof_wall_sample_seq);
-    uint64_t fetch_t0 = profile_sample ? itu_ticks() : 0;
-#endif
-    // tex is resolved once per seg by the caller (R_RenderSegLoop) instead of
-    // re-looking it up (R_GetOrLoadTexture) on every column.
-
-#ifdef PCFX_TEXTURE_PAGES
-    const byte* page = NULL;
-    const litwall_pixel_t* litcolumn = NULL;
-    unsigned pcx = 0;
-    page = seg->page;
-    if (!page)
-        seg->page = page = R_PCFCachedPage(tex->pcfx_lump, false);
-    int xc = texcolumn & tex->widthmask;
-    pcx = ((unsigned)xc * (unsigned)tex->pcfx_xscale) >> FRACBITS;
-    if (pcx >= 32) pcx = 31;
-    dcvars->source = page + pcx * 64;
-    if (litwall_slots)
-    {
-        if (litwall_block && lit_ref->lit && lit_ref->column == pcx &&
-            lit_ref->cmap == dcvars->colormap)
-        {
-            litcolumn = lit_ref->lit;
-#ifdef SERIAL_LOG
-            g_rp_wall_lit_hits++;
-#endif
-        }
-        else
-        {
-            litcolumn = R_GetLitWallColumn(tex->pcfx_lump, pcx,
-                                           dcvars->colormap, dcvars->source);
-            lit_ref->column = pcx;
-            lit_ref->cmap = dcvars->colormap;
-            lit_ref->lit = litcolumn;
-        }
-    }
-#else
-    R_PrepareGenericSegTextureColumn(texture, tex, texcolumn, dcvars);
-#endif
-
-#ifdef SERIAL_LOG
-    uint64_t draw_t0 = profile_sample ? itu_ticks() : 0;
-    if (profile_sample)
-    {
-        g_rp_fetch += (uint32_t)(draw_t0 - fetch_t0);
-        g_rp_fetch_samples++;
-    }
-#endif
-#ifdef PCFX_TEXTURE_PAGES
-    if (litcolumn)
-        R_DrawColumnPCFXLit(dcvars, tex->pcfx_yscale,
-                            seg->scaled_texturemid, litcolumn);
-    else
-        R_DrawColumnPCFX(dcvars, tex->pcfx_yscale, seg->scaled_texturemid);
-#else
-        R_DrawColumn(dcvars);
-#endif
-#ifdef SERIAL_LOG
-    uint64_t draw_t1 = profile_sample ? itu_ticks() : 0;
-    int pixel_count = dcvars->yh - dcvars->yl + 1;
-    if (pixel_count > 0)
-        g_rp_wall_pixels += (unsigned)pixel_count;
-#ifdef PCFX_TEXTURE_PAGES
-    R_ProfileWallTuple(tex->pcfx_lump, pcx, dcvars->colormap);
-#endif
-    if (profile_sample)
-    {
-        g_rp_draw += (uint32_t)(draw_t1 - draw_t0);
-        g_rp_draw_samples++;
-        if (pixel_count > 0)
-            g_rp_draw_pixels += (unsigned)pixel_count;
-    }
-#endif
-}
-
-static __attribute__((noinline,cold,unused)) void
-R_PrepareGenericSegTextureColumn(unsigned int texture, const texture_t *tex,
-                                 int texcolumn, draw_column_vars_t *dcvars)
-{
-    if (tex->overlapped == 0)
-    {
-        const column_t *column = R_GetColumn(tex, texcolumn);
-        dcvars->source = (const byte *)column + 3;
-    }
-    else
-        dcvars->source = R_ComposeColumn(texture, tex, texcolumn,
-                                         dcvars->iscale);
-}
-
 //
 // R_RenderSegLoop
-// Draws zero, one, or two textures (and possibly a masked texture) for walls.
-// Can draw or mark the starting pixel of floor and ceiling textures.
+// Computes the columns of zero, one, or two wall textures (and possibly a masked
+// texture) and marks the starting pixel of floor and ceiling textures.
 // CALLED: CORE LOOPING ROUTINE.
+//
+// Nothing is drawn here.  Each visible column becomes a run (R_AddRun), and the
+// runs of many segs are drawn together: the loop below and the drawer do not fit
+// into the 1 KiB instruction cache side by side.
 //
 
 #define HEIGHTBITS 12
 #define HEIGHTUNIT (1<<HEIGHTBITS)
 
-/* Placed, like every hot function, by platform/icache.ld (`make icache`). */
-static __attribute__((noinline,hot))
-void R_RenderSegLoop (int rw_x)
+static void R_SetSegTier(segtier_t *t, int texnum, fixed_t texturemid)
 {
-    draw_column_vars_t dcvars;
-    fixed_t  texturecolumn = 0;   // shut up compiler warning
+    const texture_t *tex = R_GetOrLoadTexture(texnum);
+    t->page = NULL;
+    t->tex = tex;
+    t->widthmask = tex->widthmask;
+    t->xscale = tex->pcfx_xscale;
+    t->yscale = tex->pcfx_yscale;
+    t->mid = FixedMul(texturemid, tex->pcfx_yscale);
+}
 
-    R_SetDefaultDrawColumnVars(&dcvars);
+/* iscale and colormap of the current column, as projected from its scale */
+static inline __attribute__((always_inline)) void
+R_AddWallRun(segtier_t *t, int x, int yl, int yh, int texturecolumn,
+             fixed_t iscale, const lighttable_t *cmap)
+{
+    /* The page is fetched for the first column that shows it. */
+    const byte *page = t->page;
+    if (__builtin_expect(!page, 0))
+        t->page = page = R_PCFCachedPage(t->tex->pcfx_lump, false);
 
-    // Pick this seg's wall light table (sector light + fake contrast); the actual
-    // colormap is chosen per column below from the projected scale (distance).
-    if (fixedcolormap)
-    {
-        walllights = NULL;
-        dcvars.colormap = fixedcolormap;
-    }
-    else
-    {
-        int lightnum = R_LightNum(rw_lightlevel);
-        if (curline)
-        {
-            if (curline->v1.y == curline->v2.y)      lightnum--;   // E-W wall: darker
-            else if (curline->v1.x == curline->v2.x) lightnum++;   // N-S wall: brighter
-            if (lightnum < 0) lightnum = 0;
-            else if (lightnum >= LIGHTLEVELS) lightnum = LIGHTLEVELS - 1;
-        }
-        walllights = scalelight[lightnum];
-        dcvars.colormap = walllights[MAXLIGHTSCALE - 1];
-    }
+    unsigned pcx = ((unsigned)(texturecolumn & t->widthmask) * t->xscale) >> FRACBITS;
+    if (pcx >= 32) pcx = 31;
 
-    // Textures are constant for the whole seg: resolve the pointers once here
-    // rather than per column inside R_DrawSegTextureColumn.
-    const texture_t* midtex = midtexture    ? R_GetOrLoadTexture(midtexture)    : NULL;
-    const texture_t* toptex = toptexture    ? R_GetOrLoadTexture(toptexture)    : NULL;
-    const texture_t* bottex = bottomtexture ? R_GetOrLoadTexture(bottomtexture) : NULL;
-
-#ifdef PCFX_TEXTURE_PAGES
-    /* Dense pages and vertical texture origins are invariant for this whole seg.
-     * Each page pointer is filled lazily on the first visible column, then reused
-     * without scanning the eight-slot page cache. Hoist one of the two former
-     * per-column FixedMul operations from the page drawer as well. */
-    segtexture_t midseg = {
-        midtex, NULL, { NULL, NULL, 0 },
-        midtex ? FixedMul(rw_midtexturemid, midtex->pcfx_yscale) : 0
-    };
-    segtexture_t topseg = {
-        toptex, NULL, { NULL, NULL, 0 },
-        toptex ? FixedMul(rw_toptexturemid, toptex->pcfx_yscale) : 0
-    };
-    segtexture_t botseg = {
-        bottex, NULL, { NULL, NULL, 0 },
-        bottex ? FixedMul(rw_bottomtexturemid, bottex->pcfx_yscale) : 0
-    };
-
+    /* Texture space keeps Doom's logical dimensions; the y scale maps them into
+     * the 64 rows of the page, which wrap: the row is in the top 6 bits. */
+    const fixed_t step = FixedMul(iscale, t->yscale);
+    const unsigned position = (unsigned)(t->mid + (yl - centery) * step);
+#ifdef SERIAL_LOG
+    g_rp_wall_columns++;
+    g_rp_wall_pixels += (unsigned)(yh - yl + 1);
+    R_ProfileWallTuple(t->tex->pcfx_lump, pcx, cmap);
 #endif
+    R_AddRun(LOW->run_column + FB_YOFFSET(yl) + x, (unsigned)(yh - yl + 1),
+             position << (COLEXTRABITS + 1), (unsigned)step << (COLEXTRABITS + 1),
+             page + pcx * 64, cmap);
+}
+
+/* The column loop, compiled once for one-sided lines and once for two-sided ones:
+ * each copy is what fits the instruction cache next to nothing else. */
+static inline __attribute__((always_inline)) void
+R_SegColumns(int rw_x, const lighttable_t *const *lights, const boolean single)
+{
+    const lighttable_t *const fixedmap = fixedcolormap;
 
     // rw_x = start, rw_stopx = stop+1, and a stored seg always has start <= stop,
-    // so this loop always runs at least once -> bottom-tested do/while drops the
-    // compiler's initial entry guard branch. (cf. d32xr b89de43)
-    /* Keep the measured instruction stream stable; the layout audit discovers
-     * the actual backwards-branch target directly from the linked disassembly. */
-    __asm__ volatile ("nop");
+    // so this loop always runs at least once.
     do
     {
         // mark floor / ceiling areas
 
         int yh = bottomfrac>>HEIGHTBITS;
         int yl = (topfrac+HEIGHTUNIT-1)>>HEIGHTBITS;
+        bottomfrac += bottomstep;
+        topfrac += topstep;
 
         int cc_rwx = ceilingclip[rw_x];
         int fc_rwx = floorclip[rw_x];
@@ -4296,9 +3272,10 @@ void R_RenderSegLoop (int rw_x)
 
             if (top <= bottom)
             {
-                ceilingplane->top[rw_x] = top;
-                ceilingplane->bottom[rw_x] = bottom;
-                ceilingplane->modified = true;
+                visplane_t *pl = ceilingplane;
+                pl->top[rw_x] = top;
+                pl->bottom[rw_x] = bottom;
+                pl->modified = true;
             }
             // SoM: this should be set here
             cc_rwx = bottom;
@@ -4315,99 +3292,42 @@ void R_RenderSegLoop (int rw_x)
 
             if (++top <= bottom)
             {
-                floorplane->top[rw_x] = top;
-                floorplane->bottom[rw_x] = bottom;
-                floorplane->modified = true;
+                visplane_t *pl = floorplane;
+                pl->top[rw_x] = top;
+                pl->bottom[rw_x] = bottom;
+                pl->modified = true;
             }
             // SoM: This should be set here to prevent overdraw
             fc_rwx = top;
         }
 
-        // texturecolumn and lighting are independent of wall tiers
-        if (segtextured)
+        // The rows of the two tiers; a tier that is not visible has yh < yl.
+        int yh0 = -1, yl1 = 0, yh1 = -1;
+
+        if (single)     // single sided line
         {
-            // calculate texture offset
-            angle_t angle =(rw_centerangle+xtoviewangle[rw_x])>>ANGLETOFINESHIFT;
-
-            texturecolumn = rw_offset-FixedMul(finetangent[angle],rw_distance);
-
-            texturecolumn >>= FRACBITS;
-
-            dcvars.x = rw_x;
-#if defined(PCFX_TEXTURE_PAGES) && PCFX_DEFER_WALL_PREP_INIT
-            dcvars.iscale = 0;
-#else
-            {
-                dcvars.iscale = FixedReciprocal((unsigned)rw_scale);
-                if (walllights)
-                {
-                    int li = (int)(rw_scale >> LIGHTSCALESHIFT);
-                    if (li >= MAXLIGHTSCALE) li = MAXLIGHTSCALE - 1;
-                    else if (li < 0) li = 0;
-                    dcvars.colormap = walllights[li];
-                }
-            }
-#endif
-        }
-
-        // draw the wall tiers
-        if (midtexture)
-        {
-
-            dcvars.yl = yl;     // single sided line
-            dcvars.yh = yh;
-            dcvars.texturemid = rw_midtexturemid;
-            //
-
-#ifdef PCFX_TEXTURE_PAGES
-            R_DrawSegTextureColumn(&midseg, texturecolumn, &dcvars);
-#else
-            R_DrawSegTextureColumn(midtexture, midtex,
-                                   texturecolumn, &dcvars);
-#endif
-
+            yh0 = yh;
             cc_rwx = viewheight;
             fc_rwx = -1;
         }
-        else
+        else                // two sided line
         {
-
-            // two sided line
-            if (toptexture)
+            if (rw_toptexture)
             {
-                // top wall
                 int mid = pixhigh>>HEIGHTBITS;
                 pixhigh += pixhighstep;
 
                 if (mid >= fc_rwx)
                     mid = fc_rwx-1;
 
+                cc_rwx = yl-1;
                 if (mid >= yl)
-                {
-                    dcvars.yl = yl;
-                    dcvars.yh = mid;
-                    dcvars.texturemid = rw_toptexturemid;
-
-#ifdef PCFX_TEXTURE_PAGES
-                    R_DrawSegTextureColumn(&topseg, texturecolumn, &dcvars);
-#else
-                    R_DrawSegTextureColumn(toptexture, toptex,
-                                           texturecolumn, &dcvars);
-#endif
-
-                    cc_rwx = mid;
-                }
-                else
-                    cc_rwx = yl-1;
+                    cc_rwx = yh0 = mid;
             }
-            else  // no top wall
-            {
+            else if (markceiling)
+                cc_rwx = yl-1;
 
-                if (markceiling)
-                    cc_rwx = yl-1;
-            }
-
-            if (bottomtexture)          // bottom wall
+            if (rw_bottomtexture)
             {
                 int mid = (pixlow+HEIGHTUNIT-1)>>HEIGHTBITS;
                 pixlow += pixlowstep;
@@ -4416,29 +3336,15 @@ void R_RenderSegLoop (int rw_x)
                 if (mid <= cc_rwx)
                     mid = cc_rwx+1;
 
+                fc_rwx = yh+1;
                 if (mid <= yh)
                 {
-                    dcvars.yl = mid;
-                    dcvars.yh = yh;
-                    dcvars.texturemid = rw_bottomtexturemid;
-
-#ifdef PCFX_TEXTURE_PAGES
-                    R_DrawSegTextureColumn(&botseg, texturecolumn, &dcvars);
-#else
-                    R_DrawSegTextureColumn(bottomtexture, bottex,
-                                           texturecolumn, &dcvars);
-#endif
-
-                    fc_rwx = mid;
+                    fc_rwx = yl1 = mid;
+                    yh1 = yh;
                 }
-                else
-                    fc_rwx = yh+1;
             }
-            else        // no bottom wall
-            {
-                if (markfloor)
-                    fc_rwx = yh+1;
-            }
+            else if (markfloor)
+                fc_rwx = yh+1;
 
             // cph - if we completely blocked further sight through this column,
             // add this info to the solid columns array for r_bsp.c
@@ -4451,19 +3357,96 @@ void R_RenderSegLoop (int rw_x)
 #endif
                 didsolidcol = 1;
             }
-
-            // save texturecol for backdrawing of masked mid texture
-            if (maskedtexture)
-                maskedtexturecol[rw_x] = texturecolumn;
         }
-
-        rw_scale += rw_scalestep;
-        topfrac += topstep;
-        bottomfrac += bottomstep;
 
         floorclip[rw_x] = fc_rwx;
         ceilingclip[rw_x] = cc_rwx;
+
+        if (segtextured)
+        {
+            const fixed_t scale = rw_scale;
+            rw_scale += rw_scalestep;
+
+            const boolean vis0 = yh0 >= yl, vis1 = yh1 >= yl1;
+            if (vis0 | vis1 | maskedtexture)
+            {
+                angle_t angle =(rw_centerangle+projtab.col[rw_x].xtoviewangle)>>ANGLETOFINESHIFT;
+                const int texturecolumn =
+                    (rw_offset-FixedMul(finetangent[angle],rw_distance)) >> FRACBITS;
+
+                // save texturecol for backdrawing of masked mid texture
+                if (maskedtexture)
+                    rw_maskedcol[rw_x] = texturecolumn;
+
+                if (vis0 | vis1)
+                {
+                    const lighttable_t *cmap = fixedmap;
+                    if (lights)
+                    {
+                        int li = (int)(scale >> LIGHTSCALESHIFT);
+                        if (li >= MAXLIGHTSCALE) li = MAXLIGHTSCALE - 1;
+                        else if (li < 0) li = 0;
+                        cmap = lights[li];
+                    }
+                    const fixed_t iscale = FixedReciprocal((unsigned)scale);
+
+                    if (vis0)
+                        R_AddWallRun(&LOW->tier[0], rw_x, yl, yh0, texturecolumn,
+                                     iscale, cmap);
+                    if (vis1)
+                        R_AddWallRun(&LOW->tier[1], rw_x, yl1, yh1, texturecolumn,
+                                     iscale, cmap);
+                }
+            }
+        }
     } while (++rw_x < rw_stopx);
+}
+
+/* Placed, like every hot function, by platform/icache.ld (`make icache`). */
+static __attribute__((noinline,hot)) void
+R_SegColumnsSingle(int rw_x, const lighttable_t *const *lights)
+{
+    R_SegColumns(rw_x, lights, true);
+}
+
+static __attribute__((noinline,hot)) void
+R_SegColumnsDouble(int rw_x, const lighttable_t *const *lights)
+{
+    R_SegColumns(rw_x, lights, false);
+}
+
+static __attribute__((noinline))
+void R_RenderSegLoop (int rw_x)
+{
+    // Pick this seg's wall light table (sector light + fake contrast); the actual
+    // colormap is chosen per column below from the projected scale (distance).
+    const lighttable_t *const *lights = NULL;
+    if (!fixedcolormap)
+    {
+        int lightnum = R_LightNum(rw_lightlevel);
+        if (rw_seg)
+        {
+            if (rw_seg->v1.y == rw_seg->v2.y)      lightnum--;   // E-W wall: darker
+            else if (rw_seg->v1.x == rw_seg->v2.x) lightnum++;   // N-S wall: brighter
+            if (lightnum < 0) lightnum = 0;
+            else if (lightnum >= LIGHTLEVELS) lightnum = LIGHTLEVELS - 1;
+        }
+        lights = scalelight[lightnum];
+    }
+
+    // Textures are constant for the whole seg.
+    LOW->tier[0].page = LOW->tier[1].page = NULL;
+    if (rw_midtexture)
+        R_SetSegTier(&LOW->tier[0], rw_midtexture, rw_midtexturemid);
+    else if (rw_toptexture)
+        R_SetSegTier(&LOW->tier[0], rw_toptexture, rw_toptexturemid);
+    if (rw_bottomtexture)
+        R_SetSegTier(&LOW->tier[1], rw_bottomtexture, rw_bottomtexturemid);
+
+    if (rw_midtexture)
+        R_SegColumnsSingle(rw_x, lights);
+    else
+        R_SegColumnsDouble(rw_x, lights);
 }
 
 static boolean R_CheckOpenings(const int start)
@@ -4481,6 +3464,18 @@ static boolean R_CheckOpenings(const int start)
 #endif
 
     return need <= MAXOPENINGS;
+}
+
+static void R_CopyClip(short *dest, const short *src, int count)
+{
+    /* four at a time: the two arrays are in different DRAM pages */
+    for (; count >= 4; count -= 4, src += 4, dest += 4)
+    {
+        short a = src[0], b = src[1], c = src[2], d = src[3];
+        dest[0] = a; dest[1] = b; dest[2] = c; dest[3] = d;
+    }
+    while (count-- > 0)
+        *dest++ = *src++;
 }
 
 //
@@ -4520,34 +3515,34 @@ static PCFX_OUTLINE_BSP void R_StoreWallRange(const int start, const int stop)
     }
 
 
-    linedata_t* linedata = &_g->linedata[curline->linenum];
+    linedata_t* linedata = &_g->linedata[rw_seg->linenum];
 
     // mark the segment as visible for auto map
     linedata->r_flags |= ML_MAPPED;
 
-    sidedef = &_g->sides[curline->sidenum];
-    linedef = &_g->lines[curline->linenum];
+    rw_side = &_g->sides[rw_seg->sidenum];
+    rw_line = &_g->lines[rw_seg->linenum];
 #ifdef PCFX_TEXTURE_PAGES
     R_FrameBgMarkValue(frame_bg_sides, &frame_bg_num_sides,
-                       FRAME_BG_MAX_SIDES, curline->sidenum);
+                       FRAME_BG_MAX_SIDES, rw_seg->sidenum);
 #endif
 
     // calculate rw_distance for scale calculation
-    rw_normalangle = curline->angle + ANG90;
+    rw_normalangle = rw_seg->angle + ANG90;
 
     offsetangle = rw_normalangle-rw_angle1;
 
     if (D_abs(offsetangle) > ANG90)
         offsetangle = ANG90;
 
-    hyp = (viewx==curline->v1.x && viewy==curline->v1.y)?
-                0 : R_PointToDist (curline->v1.x, curline->v1.y);
+    hyp = (view_x==rw_seg->v1.x && view_y==rw_seg->v1.y)?
+                0 : R_PointToDist (rw_seg->v1.x, rw_seg->v1.y);
 
     rw_distance = FixedMul(hyp, finecosine[offsetangle>>ANGLETOFINESHIFT]);
 
     int rw_x = ds_p->x1 = start;
     ds_p->x2 = stop;
-    ds_p->curline = curline;
+    ds_p->curline = rw_seg;
     rw_stopx = stop+1;
 
     //Openings overflow. Nevermind.
@@ -4558,11 +3553,11 @@ static PCFX_OUTLINE_BSP void R_StoreWallRange(const int start, const int stop)
     }
 
     // calculate scale at both ends and step
-    ds_p->scale1 = rw_scale = R_ScaleFromGlobalAngle (viewangle + xtoviewangle[start]);
+    ds_p->scale1 = rw_scale = R_ScaleFromGlobalAngle (view_angle + projtab.col[start].xtoviewangle);
 
     if (stop > start)
     {
-        ds_p->scale2 = R_ScaleFromGlobalAngle (viewangle + xtoviewangle[stop]);
+        ds_p->scale2 = R_ScaleFromGlobalAngle (view_angle + projtab.col[stop].xtoviewangle);
         ds_p->scalestep = rw_scalestep = IDiv32(ds_p->scale2-rw_scale, stop-start);
     }
     else
@@ -4571,33 +3566,33 @@ static PCFX_OUTLINE_BSP void R_StoreWallRange(const int start, const int stop)
     // calculate texture boundaries
     //  and decide if floor / ceiling marks are needed
 
-    worldtop = frontsector->ceilingheight - viewz;
-    worldbottom = frontsector->floorheight - viewz;
+    worldtop = rw_front->ceilingheight - view_z;
+    worldbottom = rw_front->floorheight - view_z;
 
-    midtexture = toptexture = bottomtexture = maskedtexture = 0;
+    rw_midtexture = rw_toptexture = rw_bottomtexture = maskedtexture = 0;
     ds_p->maskedtexturecol = NULL;
 
-    if (!backsector)
+    if (!rw_back)
     {
         // single sided line
 #ifdef PCFX_TEXTURE_PAGES
         R_FrameBgMarkValue(frame_bg_textures, &frame_bg_num_textures,
-                           FRAME_BG_MAX_TEXTURES, sidedef->midtexture);
+                           FRAME_BG_MAX_TEXTURES, rw_side->midtexture);
 #endif
-        midtexture = texturetranslation[sidedef->midtexture];
+        rw_midtexture = texturetranslation[rw_side->midtexture];
 
         // a single sided line is terminal, so it must mark ends
         markfloor = markceiling = true;
 
-        if (linedef->flags & ML_DONTPEGBOTTOM)
+        if (rw_line->flags & ML_DONTPEGBOTTOM)
         {         // bottom of texture at bottom
-            fixed_t vtop = frontsector->floorheight + textureheight[sidedef->midtexture];
-            rw_midtexturemid = vtop - viewz;
+            fixed_t vtop = rw_front->floorheight + textureheight[rw_side->midtexture];
+            rw_midtexturemid = vtop - view_z;
         }
         else        // top of texture at top
             rw_midtexturemid = worldtop;
 
-        rw_midtexturemid += FixedMod( (sidedef->rowoffset << FRACBITS), textureheight[midtexture]);
+        rw_midtexturemid += FixedMod( (rw_side->rowoffset << FRACBITS), textureheight[rw_midtexture]);
 
         ds_p->silhouette = SIL_BOTH;
         ds_p->sprtopclip = screenheightarray;
@@ -4630,108 +3625,108 @@ static PCFX_OUTLINE_BSP void R_StoreWallRange(const int start, const int stop)
         else
         { /* not solid - old code */
 
-            if (frontsector->floorheight > backsector->floorheight)
+            if (rw_front->floorheight > rw_back->floorheight)
             {
                 ds_p->silhouette = SIL_BOTTOM;
-                ds_p->bsilheight = frontsector->floorheight;
+                ds_p->bsilheight = rw_front->floorheight;
             }
             else
-                if (backsector->floorheight > viewz)
+                if (rw_back->floorheight > view_z)
                 {
                     ds_p->silhouette = SIL_BOTTOM;
                     ds_p->bsilheight = INT_MAX;
                 }
 
-            if (frontsector->ceilingheight < backsector->ceilingheight)
+            if (rw_front->ceilingheight < rw_back->ceilingheight)
             {
                 ds_p->silhouette |= SIL_TOP;
-                ds_p->tsilheight = frontsector->ceilingheight;
+                ds_p->tsilheight = rw_front->ceilingheight;
             }
             else
-                if (backsector->ceilingheight < viewz)
+                if (rw_back->ceilingheight < view_z)
                 {
                     ds_p->silhouette |= SIL_TOP;
                     ds_p->tsilheight = INT_MIN;
                 }
         }
 
-        worldhigh = backsector->ceilingheight - viewz;
-        worldlow = backsector->floorheight - viewz;
+        worldhigh = rw_back->ceilingheight - view_z;
+        worldlow = rw_back->floorheight - view_z;
 
         // hack to allow height changes in outdoor areas
-        if (frontsector->ceilingpic == _g->skyflatnum && backsector->ceilingpic == _g->skyflatnum)
+        if (rw_front->ceilingpic == _g->skyflatnum && rw_back->ceilingpic == _g->skyflatnum)
             worldtop = worldhigh;
 
         markfloor = worldlow != worldbottom
-                || backsector->floorpic != frontsector->floorpic
-                || backsector->lightlevel != frontsector->lightlevel
+                || rw_back->floorpic != rw_front->floorpic
+                || rw_back->lightlevel != rw_front->lightlevel
                 ;
 
         markceiling = worldhigh != worldtop
-                || backsector->ceilingpic != frontsector->ceilingpic
-                || backsector->lightlevel != frontsector->lightlevel
+                || rw_back->ceilingpic != rw_front->ceilingpic
+                || rw_back->lightlevel != rw_front->lightlevel
                 ;
 
-        if (backsector->ceilingheight <= frontsector->floorheight || backsector->floorheight >= frontsector->ceilingheight)
+        if (rw_back->ceilingheight <= rw_front->floorheight || rw_back->floorheight >= rw_front->ceilingheight)
             markceiling = markfloor = true;   // closed door
 
         if (worldhigh < worldtop)   // top texture
         {
 #ifdef PCFX_TEXTURE_PAGES
             R_FrameBgMarkValue(frame_bg_textures, &frame_bg_num_textures,
-                               FRAME_BG_MAX_TEXTURES, sidedef->toptexture);
+                               FRAME_BG_MAX_TEXTURES, rw_side->toptexture);
 #endif
-            toptexture = texturetranslation[sidedef->toptexture];
-            rw_toptexturemid = linedef->flags & ML_DONTPEGTOP ? worldtop :
-                                                                        backsector->ceilingheight+textureheight[sidedef->toptexture]-viewz;
-            rw_toptexturemid += FixedMod( (sidedef->rowoffset << FRACBITS), textureheight[toptexture]);
+            rw_toptexture = texturetranslation[rw_side->toptexture];
+            rw_toptexturemid = rw_line->flags & ML_DONTPEGTOP ? worldtop :
+                                                                        rw_back->ceilingheight+textureheight[rw_side->toptexture]-view_z;
+            rw_toptexturemid += FixedMod( (rw_side->rowoffset << FRACBITS), textureheight[rw_toptexture]);
         }
 
         if (worldlow > worldbottom) // bottom texture
         {
 #ifdef PCFX_TEXTURE_PAGES
             R_FrameBgMarkValue(frame_bg_textures, &frame_bg_num_textures,
-                               FRAME_BG_MAX_TEXTURES, sidedef->bottomtexture);
+                               FRAME_BG_MAX_TEXTURES, rw_side->bottomtexture);
 #endif
-            bottomtexture = texturetranslation[sidedef->bottomtexture];
-            rw_bottomtexturemid = linedef->flags & ML_DONTPEGBOTTOM ? worldtop : worldlow;
+            rw_bottomtexture = texturetranslation[rw_side->bottomtexture];
+            rw_bottomtexturemid = rw_line->flags & ML_DONTPEGBOTTOM ? worldtop : worldlow;
 
-            rw_bottomtexturemid += FixedMod( (sidedef->rowoffset << FRACBITS), textureheight[bottomtexture]);
+            rw_bottomtexturemid += FixedMod( (rw_side->rowoffset << FRACBITS), textureheight[rw_bottomtexture]);
         }
 
         // allocate space for masked texture tables
-        if (sidedef->midtexture)    // masked midtexture
+        if (rw_side->midtexture)    // masked rw_midtexture
         {
 #ifdef PCFX_TEXTURE_PAGES
             R_FrameBgMarkValue(frame_bg_textures, &frame_bg_num_textures,
-                               FRAME_BG_MAX_TEXTURES, sidedef->midtexture);
+                               FRAME_BG_MAX_TEXTURES, rw_side->midtexture);
 #endif
             maskedtexture = true;
-            ds_p->maskedtexturecol = maskedtexturecol = _g->lastopening - rw_x;
+            ds_p->maskedtexturecol = rw_maskedcol = _g->lastopening - rw_x;
             _g->lastopening += rw_stopx - rw_x;
         }
     }
 
     // calculate rw_offset (only needed for textured lines)
-    segtextured = ((midtexture | toptexture | bottomtexture | maskedtexture) > 0);
+    segtextured = ((rw_midtexture | rw_toptexture | rw_bottomtexture | maskedtexture) > 0);
 
     if (segtextured)
     {
         rw_offset = FixedMul (hyp, -finesine[offsetangle >>ANGLETOFINESHIFT]);
 
-        rw_offset += (sidedef->textureoffset << FRACBITS) + curline->offset;
+        rw_offset += (rw_side->textureoffset << FRACBITS) + rw_seg->offset;
 
-        rw_centerangle = ANG90 + viewangle - rw_normalangle;
+        rw_centerangle = ANG90 + view_angle - rw_normalangle;
 
-        rw_lightlevel = frontsector->lightlevel;
+        rw_lightlevel = rw_front->lightlevel;
     }
 
     // if a floor / ceiling plane is on the wrong side of the view
     // plane, it is definitely invisible and doesn't need to be marked.
-    if (frontsector->floorheight >= viewz)       // above view plane
+    if (rw_front->floorheight >= view_z)       // above view plane
         markfloor = false;
-    if (frontsector->ceilingheight <= viewz &&
-            frontsector->ceilingpic != _g->skyflatnum)   // below view plane
+    if (rw_front->ceilingheight <= view_z &&
+            rw_front->ceilingpic != _g->skyflatnum)   // below view plane
         markceiling = false;
 
     // calculate incremental stepping values for texture edges
@@ -4744,7 +3739,7 @@ static PCFX_OUTLINE_BSP void R_StoreWallRange(const int start, const int stop)
     bottomstep = -FixedMul (rw_scalestep,worldbottom);
     bottomfrac = (centeryfrac>>4) - FixedMul (worldbottom, rw_scale);
 
-    if (backsector)
+    if (rw_back)
     {
         worldhigh >>= 4;
         worldlow >>= 4;
@@ -4800,31 +3795,31 @@ static PCFX_OUTLINE_BSP void R_StoreWallRange(const int start, const int stop)
 #endif
 
     /* cph - if a column was made solid by this wall, we _must_ save full clipping info */
-    if (backsector && didsolidcol)
+    if (rw_back && didsolidcol)
     {
         if (!(ds_p->silhouette & SIL_BOTTOM))
         {
             ds_p->silhouette |= SIL_BOTTOM;
-            ds_p->bsilheight = backsector->floorheight;
+            ds_p->bsilheight = rw_back->floorheight;
         }
         if (!(ds_p->silhouette & SIL_TOP))
         {
             ds_p->silhouette |= SIL_TOP;
-            ds_p->tsilheight = backsector->ceilingheight;
+            ds_p->tsilheight = rw_back->ceilingheight;
         }
     }
 
     // save sprite clipping info
     if ((ds_p->silhouette & SIL_TOP || maskedtexture) && !ds_p->sprtopclip)
     {
-        ByteCopy((byte*)_g->lastopening, (const byte*)(ceilingclip+start), sizeof(short)*(rw_stopx-start));
+        R_CopyClip(_g->lastopening, ceilingclip+start, rw_stopx-start);
         ds_p->sprtopclip = _g->lastopening - start;
         _g->lastopening += rw_stopx - start;
     }
 
     if ((ds_p->silhouette & SIL_BOTTOM || maskedtexture) && !ds_p->sprbottomclip)
     {
-        ByteCopy((byte*)_g->lastopening, (const byte*)(floorclip+start), sizeof(short)*(rw_stopx-start));
+        R_CopyClip(_g->lastopening, floorclip+start, rw_stopx-start);
         ds_p->sprbottomclip = _g->lastopening - start;
         _g->lastopening += rw_stopx - start;
     }
@@ -4854,30 +3849,30 @@ static PCFX_OUTLINE_BSP void R_StoreWallRange(const int start, const int stop)
 
 static void R_RecalcLineFlags(void)
 {
-    linedata_t* linedata = &_g->linedata[linedef->lineno];
+    linedata_t* linedata = &_g->linedata[rw_line->lineno];
 
-    const side_t* side = &_g->sides[curline->sidenum];
+    const side_t* side = &_g->sides[rw_seg->sidenum];
 
     linedata->r_validcount = (_g->gametic & 0xffff);
 
     /* First decide if the line is closed, normal, or invisible */
-    if (!(linedef->flags & ML_TWOSIDED)
-            || backsector->ceilingheight <= frontsector->floorheight
-            || backsector->floorheight >= frontsector->ceilingheight
+    if (!(rw_line->flags & ML_TWOSIDED)
+            || rw_back->ceilingheight <= rw_front->floorheight
+            || rw_back->floorheight >= rw_front->ceilingheight
             || (
                 // if door is closed because back is shut:
-                backsector->ceilingheight <= backsector->floorheight
+                rw_back->ceilingheight <= rw_back->floorheight
 
                 // preserve a kind of transparent door/lift special effect:
-                && (backsector->ceilingheight >= frontsector->ceilingheight ||
+                && (rw_back->ceilingheight >= rw_front->ceilingheight ||
                     side->toptexture)
 
-                && (backsector->floorheight <= frontsector->floorheight ||
+                && (rw_back->floorheight <= rw_front->floorheight ||
                     side->bottomtexture)
 
                 // properly render skies (consider door "open" if both ceilings are sky):
-                && (backsector->ceilingpic !=_g->skyflatnum ||
-                    frontsector->ceilingpic!=_g->skyflatnum)
+                && (rw_back->ceilingpic !=_g->skyflatnum ||
+                    rw_front->ceilingpic!=_g->skyflatnum)
                 )
             )
         linedata->r_flags = (RF_CLOSED | (linedata->r_flags & ML_MAPPED));
@@ -4889,12 +3884,12 @@ static void R_RecalcLineFlags(void)
         // identical light levels on both sides,
         // and no middle texture.
         // CPhipps - recode for speed, not certain if this is portable though
-        if (backsector->ceilingheight != frontsector->ceilingheight
-                || backsector->floorheight != frontsector->floorheight
+        if (rw_back->ceilingheight != rw_front->ceilingheight
+                || rw_back->floorheight != rw_front->floorheight
                 || side->midtexture
-                || backsector->ceilingpic != frontsector->ceilingpic
-                || backsector->floorpic != frontsector->floorpic
-                || backsector->lightlevel != frontsector->lightlevel)
+                || rw_back->ceilingpic != rw_front->ceilingpic
+                || rw_back->floorpic != rw_front->floorpic
+                || rw_back->lightlevel != rw_front->lightlevel)
         {
             linedata->r_flags = (linedata->r_flags & ML_MAPPED); return;
         } else
@@ -5031,10 +4026,27 @@ static PCFX_OUTLINE_BSP void R_AddLine (const seg_t *line)
     angle_t  span;
     angle_t  tspan;
 
-    curline = line;
+    rw_seg = line;
 
-    angle1 = R_PointToAngle (line->v1.x, line->v1.y);
-    angle2 = R_PointToAngle (line->v2.x, line->v2.y);
+    const fixed_t v1x = line->v1.x, v1y = line->v1.y;
+    const fixed_t v2x = line->v2.x, v2y = line->v2.y;
+
+    /* Half the segs face away: see that without their angles.  In 1/32 map unit;
+     * what is too close to call goes the exact way below. */
+    if (((v2y - v1y) >> FRACBITS) * ((view_x - v1x) >> (FRACBITS - 5))
+        - ((v2x - v1x) >> FRACBITS) * ((view_y - v1y) >> (FRACBITS - 5)) < -8192)
+    {
+        RPROF_ADDLINE_FINISH();
+        return;
+    }
+
+    /* The last seg often ended where this one starts. */
+    angle1 = (v1x == LOW->va_x && v1y == LOW->va_y) ? LOW->va_angle
+                                                    : R_PointToAngle (v1x, v1y);
+    angle2 = R_PointToAngle (v2x, v2y);
+    LOW->va_x = v2x;
+    LOW->va_y = v2y;
+    LOW->va_angle = angle2;
 
     // Clip to view edges.
     span = angle1 - angle2;
@@ -5048,13 +4060,13 @@ static PCFX_OUTLINE_BSP void R_AddLine (const seg_t *line)
 
     // Global angle needed by segcalc.
     rw_angle1 = angle1;
-    angle1 -= viewangle;
-    angle2 -= viewangle;
+    angle1 -= view_angle;
+    angle2 -= view_angle;
 
-    tspan = angle1 + clipangle;
-    if (tspan > 2*clipangle)
+    tspan = angle1 + view_clipangle;
+    if (tspan > 2*view_clipangle)
     {
-        tspan -= 2*clipangle;
+        tspan -= 2*view_clipangle;
 
         // Totally off the left edge?
         if (tspan >= span)
@@ -5063,13 +4075,13 @@ static PCFX_OUTLINE_BSP void R_AddLine (const seg_t *line)
             return;
         }
 
-        angle1 = clipangle;
+        angle1 = view_clipangle;
     }
 
-    tspan = clipangle - angle2;
-    if (tspan > 2*clipangle)
+    tspan = view_clipangle - angle2;
+    if (tspan > 2*view_clipangle)
     {
-        tspan -= 2*clipangle;
+        tspan -= 2*view_clipangle;
 
         // Totally off the left edge?
         if (tspan >= span)
@@ -5077,7 +4089,7 @@ static PCFX_OUTLINE_BSP void R_AddLine (const seg_t *line)
             RPROF_ADDLINE_FINISH();
             return;
         }
-        angle2 = 0-clipangle;
+        angle2 = 0-view_clipangle;
     }
 
     // The seg is in the view range,
@@ -5095,14 +4107,14 @@ static PCFX_OUTLINE_BSP void R_AddLine (const seg_t *line)
     if (x1 >= x2)       // killough 1/31/98 -- change == to >= for robustness
         return;
 
-    backsector = SG_BACKSECTOR(line);
+    rw_back = SG_BACKSECTOR(line);
 #ifdef PCFX_TEXTURE_PAGES
-    R_FrameBgMarkSector(backsector, false);
+    R_FrameBgMarkSector(rw_back, false);
 #endif
 
-    /* cph - roll up linedef properties in flags */
-    linedef = &_g->lines[curline->linenum];
-    linedata_t* linedata = &_g->linedata[linedef->lineno];
+    /* cph - roll up rw_line properties in flags */
+    rw_line = &_g->lines[rw_seg->linenum];
+    linedata_t* linedata = &_g->linedata[rw_line->lineno];
 
     if (linedata->r_validcount != (_g->gametic & 0xffff))
         R_RecalcLineFlags();
@@ -5137,18 +4149,18 @@ static PCFX_OUTLINE_BSP void R_Subsector(int num)
     pcfx_present_tick();
 
     sub = &_g->subsectors[num];
-    frontsector = sub->sector;
+    rw_front = sub->sector;
 #ifdef PCFX_TEXTURE_PAGES
-    R_FrameBgMarkSector(frontsector, true);
+    R_FrameBgMarkSector(rw_front, true);
 #endif
     count = sub->numlines;
     line = &_g->segs[sub->firstline];
 
-    if(frontsector->floorheight < viewz)
+    if(rw_front->floorheight < view_z)
     {
-        floorplane = R_FindPlane(frontsector->floorheight,
-                                     frontsector->floorpic,
-                                     frontsector->lightlevel                // killough 3/16/98
+        floorplane = R_FindPlane(rw_front->floorheight,
+                                     rw_front->floorpic,
+                                     rw_front->lightlevel                // killough 3/16/98
                                      );
     }
     else
@@ -5157,11 +4169,11 @@ static PCFX_OUTLINE_BSP void R_Subsector(int num)
     }
 
 
-    if(frontsector->ceilingheight > viewz || (frontsector->ceilingpic == _g->skyflatnum))
+    if(rw_front->ceilingheight > view_z || (rw_front->ceilingpic == _g->skyflatnum))
     {
-        ceilingplane = R_FindPlane(frontsector->ceilingheight,     // killough 3/8/98
-                                       frontsector->ceilingpic,
-                                       frontsector->lightlevel
+        ceilingplane = R_FindPlane(rw_front->ceilingheight,     // killough 3/8/98
+                                       rw_front->ceilingpic,
+                                       rw_front->lightlevel
                                        );
     }
     else
@@ -5169,12 +4181,12 @@ static PCFX_OUTLINE_BSP void R_Subsector(int num)
         ceilingplane = NULL;
     }
 
-    R_AddSprites(sub, frontsector->lightlevel);
+    R_AddSprites(sub, rw_front->lightlevel);
     while (count--)
     {
         R_AddLine (line);
         line++;
-        curline = NULL; /* cph 2001/11/18 - must clear curline now we're done with it, so R_ColourMap doesn't try using it for other things */
+        rw_seg = NULL; /* cph 2001/11/18 - must clear rw_seg now we're done with it, so R_ColourMap doesn't try using it for other things */
     }
 }
 
@@ -5231,15 +4243,15 @@ static boolean R_CheckBBox(const short *bspcoord_raw)
 
         // Find the corners of the box
         // that define the edges from current viewpoint.
-        boxpos = (viewx <= ((fixed_t)bspcoord[BOXLEFT]<<FRACBITS) ? 0 : viewx < ((fixed_t)bspcoord[BOXRIGHT]<<FRACBITS) ? 1 : 2) +
-                (viewy >= ((fixed_t)bspcoord[BOXTOP]<<FRACBITS) ? 0 : viewy > ((fixed_t)bspcoord[BOXBOTTOM]<<FRACBITS) ? 4 : 8);
+        boxpos = (view_x <= ((fixed_t)bspcoord[BOXLEFT]<<FRACBITS) ? 0 : view_x < ((fixed_t)bspcoord[BOXRIGHT]<<FRACBITS) ? 1 : 2) +
+                (view_y >= ((fixed_t)bspcoord[BOXTOP]<<FRACBITS) ? 0 : view_y > ((fixed_t)bspcoord[BOXBOTTOM]<<FRACBITS) ? 4 : 8);
 
         if (boxpos == 5)
             RPROF_BBOX_RETURN(true);
 
         check = checkcoord[boxpos];
-        angle1 = R_PointToAngle (((fixed_t)bspcoord[check[0]]<<FRACBITS), ((fixed_t)bspcoord[check[1]]<<FRACBITS)) - viewangle;
-        angle2 = R_PointToAngle (((fixed_t)bspcoord[check[2]]<<FRACBITS), ((fixed_t)bspcoord[check[3]]<<FRACBITS)) - viewangle;
+        angle1 = R_PointToAngle (((fixed_t)bspcoord[check[0]]<<FRACBITS), ((fixed_t)bspcoord[check[1]]<<FRACBITS)) - view_angle;
+        angle2 = R_PointToAngle (((fixed_t)bspcoord[check[2]]<<FRACBITS), ((fixed_t)bspcoord[check[3]]<<FRACBITS)) - view_angle;
     }
 
     // cph - replaced old code, which was unclear and badly commented
@@ -5255,10 +4267,10 @@ static boolean R_CheckBBox(const short *bspcoord_raw)
             angle2 = INT_MIN;
     }
 
-    if ((signed)angle2 >= (signed)clipangle) RPROF_BBOX_RETURN(false); // Both off left edge
-    if ((signed)angle1 <= -(signed)clipangle) RPROF_BBOX_RETURN(false); // Both off right edge
-    if ((signed)angle1 >= (signed)clipangle) angle1 = clipangle; // Clip at left edge
-    if ((signed)angle2 <= -(signed)clipangle) angle2 = 0-clipangle; // Clip at right edge
+    if ((signed)angle2 >= (signed)view_clipangle) RPROF_BBOX_RETURN(false); // Both off left edge
+    if ((signed)angle1 <= -(signed)view_clipangle) RPROF_BBOX_RETURN(false); // Both off right edge
+    if ((signed)angle1 >= (signed)view_clipangle) angle1 = view_clipangle; // Clip at left edge
+    if ((signed)angle2 <= -(signed)view_clipangle) angle2 = 0-view_clipangle; // Clip at right edge
 
     // Find the first clippost
     //  that touches the source post
@@ -5342,7 +4354,7 @@ static PCFX_OUTLINE_BSP void R_RenderBSPNode(int bspnum)
 #ifdef SERIAL_LOG
             g_rp_bsp_nodes++;
 #endif
-            side = R_PointOnSide (viewx, viewy, bsp);
+            side = R_PointOnSide (view_x, view_y, bsp);
 
             stack[sp++] = bspnum;
             stack[sp++] = side;
@@ -5478,13 +4490,32 @@ static void R_ClearPlanes(void)
 //
 // R_RenderView
 //
+#ifdef PCFX_TEXTURE_PAGES
+/* The end of the captured frame's drawsegs, for its replays. */
+static drawseg_t *frame_bg_ds_end;
+#endif
+
+/* The view and the empty seg state, in the low page. */
+static void R_SetLowView(void)
+{
+    view_x = viewx;
+    view_y = viewy;
+    view_z = viewz;
+    view_angle = viewangle;
+    view_clipangle = projtab.col[0].xtoviewangle;
+    rw_seg = NULL;
+    LOW->va_x = view_x;     /* no angle yet; that of the view itself is 0 */
+    LOW->va_y = view_y;
+    LOW->va_angle = 0;
+}
+
 void R_RenderPlayerView (player_t* player)
 {
 #ifdef SERIAL_LOG
     R_ProfileBeginFrame();
 #endif
-    if (!lighttables_built)   // COLORMAP is loaded by the time we first render
-        R_InitLightTables();
+    if (!pcfx_low_valid)
+        R_LowTables();
 
 #ifdef PCFX_TEXTURE_PAGES
     if (R_FrameBgProbe(player))
@@ -5493,6 +4524,8 @@ void R_RenderPlayerView (player_t* player)
          * normal frame, then restore the clean opaque world and draw live
          * actors/masked walls over the retained drawseg clipping data. */
         R_SetupFrame(player);
+        R_SetLowView();
+        ds_p = frame_bg_ds_end;
 #if defined(SERIAL_LOG) || defined(COARSE_RENDER_PROFILE)
         uint64_t replay_t0 = itu_ticks();
 #endif
@@ -5519,6 +4552,7 @@ void R_RenderPlayerView (player_t* player)
 #endif
 
     R_SetupFrame (player);
+    R_SetLowView();
 
     // Clear buffers.
     R_ClearClipSegs ();
@@ -5529,30 +4563,34 @@ void R_RenderPlayerView (player_t* player)
 #if defined(SERIAL_LOG) || defined(COARSE_RENDER_PROFILE)
     uint64_t t0 = itu_ticks();
 #endif
+    BENCH_MARK(BM_BSP);
+    R_BeginRuns(pcfx_draw_walls);
     // The head node is the last node output.
     R_RenderBSPNode (numnodes-1);       /* walls (BSP traversal + column draw) */
-    pcfx_present_tick();
+    R_FlushRuns();
 #if defined(SERIAL_LOG) || defined(COARSE_RENDER_PROFILE)
     uint64_t t1 = itu_ticks();
 #endif
-#ifdef PCFX_TEXTURE_PAGES
-    R_PlaneSpanCacheBegin();
-#endif
+    R_BeginRuns(pcfx_draw_spans);
+    LOW->basexscale = basexscale;
+    LOW->baseyscale = baseyscale;
+    LOW->planex = view_x;
+    LOW->planey = -view_y;
+    LOW->planecos = viewcos;
+    LOW->planesin = viewsin;
+    BENCH_MARK(BM_PLANES);
     R_DrawPlanes ();                     /* floors + ceilings (spans)           */
 #ifdef PCFX_TEXTURE_PAGES
-    R_PlaneSpanCacheEnd();
+    R_FlushRuns();
     R_FrameBgCapture(player);
+    frame_bg_ds_end = ds_p;
 #endif
 #if defined(SERIAL_LOG) || defined(COARSE_RENDER_PROFILE)
     uint64_t t2 = itu_ticks();
 #endif
+    BENCH_MARK(BM_MASKED);
     R_DrawMasked ();                     /* sprites + masked/transparent columns */
-#ifndef GBA
-    R_LitFlatFrameCheck();               /* disable the lit-flat cache if thrashing */
-#ifdef PCFX_TEXTURE_PAGES
-    R_LitWallFrameCheck();               /* likewise for the pre-lit wall cache */
-#endif
-#endif
+    BENCH_MARK(BM_RENDER_END);
 #if defined(SERIAL_LOG) || defined(COARSE_RENDER_PROFILE)
     g_rp_bsp   = (uint32_t)(t1 - t0);
     g_rp_plane = (uint32_t)(t2 - t1);

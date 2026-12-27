@@ -6,7 +6,7 @@
  * -DHAVE_GENERATED_LBAS so the real LBA is baked in. */
 #include "pcfx_mappack.h"
 #include "pcfx_boot.h"
-#include "pcfx_wad.h"    /* pcfx_cd_read_ram: shared DMA->PIO fallback path */
+#include "pcfx_wad.h"    /* pcfx_cd_read_ram: shared DMA/PIO read path */
 
 void pcfx_cd_account(unsigned lba, unsigned nsect);
 
@@ -18,11 +18,11 @@ void pcfx_cd_account(unsigned lba, unsigned nsect);
 #endif
 #define MAPPACK_BASE_LBA (BINARY_LBA_SRC_GENERATED_PCFX_MAPPACKS_BIN)
 
-void pcfx_mappack_read(unsigned sector_off, void *buf, unsigned bytes)
+int pcfx_mappack_read(unsigned sector_off, void *buf, unsigned bytes)
 {
     unsigned lba = MAPPACK_BASE_LBA + sector_off;
     unsigned nsect = (bytes + 2047u) / 2048u;
     pcfx_boot_progress_set_io("MAP PACK", lba, nsect);
     pcfx_cd_account(lba, nsect);
-    pcfx_cd_read_ram("MAP PACK", lba, buf, bytes);
+    return pcfx_cd_read_ram(lba, buf, bytes);
 }

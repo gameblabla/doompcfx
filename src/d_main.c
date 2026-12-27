@@ -80,6 +80,7 @@
 #include "pcfx_text.h"    /* pcfx_text_begin(): clear the VDC font-tile overlay per frame */
 #include "pcfx_present.h" /* pcfx_present_tick(): service a deferred page flip */
 #include "pcfx_boot.h"    /* boot loading bar (drawn while CD-streaming to title) */
+#include "bench_mark.h"
 #include "pcfx_save.h"    /* BIOS backup-memory filesystem (savegames + settings) */
 
 void GetFirstMap(int *ep, int *map); // Ty 08/29/98 - add "-warp x" functionality
@@ -393,6 +394,7 @@ static void D_DoomLoop(void)
 #endif
 
         I_StartFrame();
+        BENCH_MARK(BM_LOOP);
 
         // process one or more tics
         if (_g->singletics)
@@ -450,6 +452,7 @@ static void D_DoomLoop(void)
 #endif
 
         // Update display, next frame, with current state.
+        BENCH_MARK(BM_DISPLAY);
         D_Display();
 
 #if defined(SERIAL_LOG) || defined(COARSE_RENDER_PROFILE)

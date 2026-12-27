@@ -79,7 +79,6 @@ extern fixed_t  viewx, viewy, viewz;
 
 extern angle_t  viewangle;
 
-extern short *floorclip, *ceilingclip;
 
 extern const lighttable_t *fullcolormap;
 extern const lighttable_t *colormaps;
@@ -115,11 +114,9 @@ void R_Init(void);                           // Called by startup code.
 void R_PrecacheLevel(void);                  // PC-FX: pull level gfx resident (no CD in-game)
 void R_SetupFrame (player_t *player);
 
-// Pre-lit flat cache: per-level zone allocation (sized to the map's spare RAM) and
-// a per-frame thrash guard. See r_hotpath.c. R_LitFlatLevelInit runs at the end of
-// P_SetupLevel; R_LitFlatFrameCheck runs once per rendered frame.
-void  R_LitFlatLevelInit(void);
-void  R_LitFlatFrameCheck(void);
+// Optional zone memory of the renderer (r_hotpath.c), sized to what the map leaves
+// free. Runs at the end of P_SetupLevel.
+void  R_RenderCacheLevelInit(void);
 
 
 #endif

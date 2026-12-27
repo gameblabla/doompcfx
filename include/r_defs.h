@@ -300,7 +300,12 @@ typedef struct subsector_s
 // DOUBLED as that 16-bit fat pixel (built in R_InitColormaps): the per-pixel inner
 // loops then do a single `ld.h colormap[texel]` + store, dropping the `andi 255`
 // + the `mov;shl 8;or` fat-pixel build that a byte colormap forces on every pixel.
+//
+// A colormap is indexed with the SIGNED texel: ld.b sign-extends, so the drawers
+// need no mask either. R_InitColormaps stores the entries in that order; index
+// 0..127 is where it always was, 128..255 lies in front of the pointer.
 typedef unsigned short  lighttable_t;
+#define LIT_TEXEL(cmap, texel) ((cmap)[(signed char)(texel)])
 
 //
 // Masked 2s linedefs
@@ -435,9 +440,7 @@ typedef struct visplane
   fixed_t height;
   boolean modified;
 
-  byte		pad1;
-  byte		pad2;
-  byte		pad3;
+  byte		pad[4];         // top starts at a word address (memset)
   // Here lies the rub for all
   //  dynamic resize/change of resolution.
   byte		top[SCREENWIDTH];

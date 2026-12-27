@@ -59,6 +59,7 @@
 #include "global_data.h"
 
 #include "pcfx_wad.h"      /* pcfx_wad_read: CD -> RAM, owns the blob's base LBA */
+#include "pcfx_dupinfo.h"  /* generated: where the second copies are */
 #include "pcfx_mappack.h"  /* pcfx_mappack_read: per-map contiguous asset pack blob */
 #include "pcfx_boot.h"     /* boot percentage + current CD-loading operation */
 extern unsigned g_cd_read_cmds, g_cd_read_sectors, g_cd_seek_ms;  /* CD diagnostics (pcfx_wad.c) */
@@ -127,7 +128,12 @@ static unsigned     w_stage_bytes;
 static void        *w_protect;     /* holds a contiguous gameplay-decompress block
                                     * hostage from the arena; freed at W_BeginGameplay */
 static byte        *w_pc_mark;     /* [w_numlumps] precache priority per lump, 0=none */
-static int         *w_pc_seq;      /* marked lumps in CALL order (R_PrecacheLevel's   */
+#ifdef GEN_MAPPACK_MANIFEST
+typedef int pc_seq_t;               /* (published to the manifest tool as int) */
+#else
+typedef unsigned short pc_seq_t;
+#endif
+static pc_seq_t    *w_pc_seq;      /* marked lumps in CALL order (R_PrecacheLevel's   */
 static int          w_pc_nseq;     /* order): the arena RESERVES slots in this order  */
                                    /* so an overflow drops exactly what the old per-   */
                                    /* lump fill did; bytes are then read in DISC order */
@@ -305,36 +311,45 @@ static int region_bad(const byte *buf, const cd_check *c)
 }
 
 /* Shared repair core. Reads `bytes` at `sec` from a blob (`rd`, whose duplicate copy is
- * `dup` sectors further on), verifies with `bad`, and on a mismatch re-reads from the
- * duplicate, then once more from the primary. Leaves the best attempt in `buf`.
+ * `dup` sectors further on) and verifies with `bad`; a copy that does not read, or reads
+ * wrong, sends us to the other one. When both are bad, whatever may have caused it is
+ * taken out of the way and both are tried once more: a DMA that completed with wrong
+ * bytes twice loses its trust for the rest of the run (PIO from here on), and a drive
+ * that refused is reset and waited for (the disc may have been out).
  * 1 = verified; 0 = every attempt failed and the caller must not trust the data. */
-static int cd_read_checked(void (*rd)(unsigned, void *, unsigned), unsigned dup,
+static int cd_read_checked(int (*rd)(unsigned, void *, unsigned), unsigned dup,
                           unsigned sec, byte *buf, unsigned bytes,
                           int (*bad)(const byte *, const cd_check *),
                           const cd_check *c)
 {
-    rd(sec, buf, bytes);
-    if (!bad(buf, c)) return 1;
-    /* A completed DMA with bad bytes is exactly the silicon failure the safe
-     * fallback exists for.  Latch to CPU-PIO BEFORE repair reads; do not let
-     * one lucky probe make DMA trusted for the rest of the run. */
-    pcfx_cd_ram_force_pio();
-    if (dup)
+    for (int round = 0; round < 2; round++)
     {
-        rd(sec + dup, buf, bytes);                      /* the disc's second copy */
-        if (!bad(buf, c)) goto repaired;
+        int wrong = 0;
+        for (int copy = 0; copy < (dup ? 2 : 1); copy++)
+        {
+            if (rd(sec + (copy ? dup : 0), buf, bytes))
+            {
+                if (!bad(buf, c))
+                {
+                    if (round | copy)
+                    {
+                        w_dup_repairs++;
+                        lprintf(LO_WARN, "W_CD: sector %u repaired on retry", sec);
+                    }
+                    return 1;
+                }
+                wrong = 1;
+            }
+        }
+        if (round == 0)
+        {
+            if (wrong) pcfx_cd_ram_force_pio();
+            else       pcfx_cd_recover();
+        }
     }
-    rd(sec, buf, bytes);                                /* transient glitch? again */
-    if (bad(buf, c))
-    {
-        w_dup_lost++;
-        lprintf(LO_WARN, "W_CD: sector %u (%u bytes) corrupt on both copies", sec, bytes);
-        return 0;
-    }
-repaired:
-    w_dup_repairs++;
-    lprintf(LO_WARN, "W_CD: sector %u repaired on retry", sec);
-    return 1;
+    w_dup_lost++;
+    lprintf(LO_WARN, "W_CD: sector %u (%u bytes) corrupt on both copies", sec, bytes);
+    return 0;
 }
 
 /* Read a window of IWAD lumps [first,last] (see cd_read_checked). */
@@ -346,17 +361,10 @@ static int wad_read_window(unsigned base, byte *buf, unsigned span,
                            wad_window_bad, &c);
 }
 
-/* Read a whole region of one blob against a single checksum. `have_sum` off (an asset
- * blob built before this existed) means read it and accept it, as before. */
-static int wad_read_region(unsigned ofs, void *buf, unsigned bytes, unsigned want,
-                           int have_sum)
+/* Read a whole region of the IWAD blob against a single checksum. */
+static int wad_read_region(unsigned ofs, void *buf, unsigned bytes, unsigned want)
 {
     cd_check c = { 0, NULL, 0, 0, 0, bytes, want };
-    if (!have_sum)
-    {
-        pcfx_wad_read(ofs / SECTOR, buf, bytes);
-        return 1;
-    }
     return cd_read_checked(pcfx_wad_read, w_wad_dup_sec, ofs / SECTOR, (byte *)buf,
                            bytes, region_bad, &c);
 }
@@ -476,6 +484,30 @@ static void classify_lumps(void)
     }
 }
 
+// Lump names, hashed. R_InitTextures, R_InitSprites and friends look up some 800 names at
+// boot; a scan of the whole directory for each took two seconds.
+#define HASH_END 0xffffu
+static unsigned short  w_hash_head[256];
+static unsigned short *w_hash_next;
+
+static unsigned name_hash(unsigned k0, unsigned k1)
+{
+    return ((k0 ^ k1) * 0x9e3779b1u) >> 24;
+}
+
+static void hash_lumps(void)
+{
+    w_hash_next = (unsigned short *)Z_Malloc(w_numlumps * 2, PU_STATIC, NULL);
+    memset(w_hash_head, 0xff, sizeof(w_hash_head));
+    for (int i = 0; i < w_numlumps; i++)
+    {
+        const unsigned *n = (const unsigned *)w_dir[i].name;
+        unsigned short *head = &w_hash_head[name_hash(n[0], n[1])];
+        w_hash_next[i] = *head;
+        *head = (unsigned short)i;
+    }
+}
+
 static const void *W_EmptyLump(void);   // shared transparent lump for in-gameplay misses
 
 //
@@ -488,47 +520,33 @@ void W_Init(void)
     // plenty for the 12-byte wadinfo_t (the blob pads each lump to a sector).
     pcfx_boot_progress_set_label("WAD HEADER");
     byte *hdrsec = (byte *)Z_Malloc(SECTOR, PU_STATIC, NULL);
-    pcfx_wad_read(0, hdrsec, SECTOR);
 
     // Integrity extension (bake_wad.py 'DUP1'): [20] lump-checksum table offset,
     // [24] offset of the blob's DUPLICATE copy, [28] 'DUP1', [32] directory checksum,
     // [36] disc-length table checksum, [40] checksum-table checksum, [44] checksum of
     // the header's own first 44 bytes. Every check below hangs off these fields, so the
-    // header sector is verified FIRST — and if it is bad, re-read from the duplicate
-    // copy that its (possibly corrupt) pointer names, which either verifies or doesn't.
-    if (!wad_hdr_ok(hdrsec))
+    // header sector is verified FIRST. Where its duplicate is was fixed at build time
+    // (pcfx_dupinfo.h): a header that cannot be read names nothing.
+    int have_hdr = 0;
+    for (int n = 0; n < 6 && !have_hdr; n++)
     {
-        unsigned cand = mp_u32(hdrsec + 24);
-        if (cand && (cand % SECTOR) == 0)
-        {
-            pcfx_wad_read(cand / SECTOR, hdrsec, SECTOR);
-            if (wad_hdr_ok(hdrsec))
-            {
-                w_dup_repairs++;
-                lprintf(LO_WARN, "W_INIT: WAD header repaired from the disc's second copy");
-            }
-        }
+        if (n && !(n & 1)) pcfx_cd_recover();
+        have_hdr = pcfx_wad_read((n & 1) ? PCFX_IWAD_DUP_SECTORS : 0u, hdrsec, SECTOR)
+                   && wad_hdr_ok(hdrsec);
+        if (have_hdr && n) w_dup_repairs++;
     }
-    int have_sums = wad_hdr_ok(hdrsec);
-    unsigned sum_ofs = 0, dir_sum = 0, dl_sum = 0, st_sum = 0;
-    if (have_sums)
-    {
-        sum_ofs       = mp_u32(hdrsec + 20);
-        w_wad_dup_sec = mp_u32(hdrsec + 24) / SECTOR;
-        dir_sum       = mp_u32(hdrsec + 32);
-        dl_sum        = mp_u32(hdrsec + 36);
-        st_sum        = mp_u32(hdrsec + 40);
-    }
+    if (!have_hdr)
+        I_Error("W_Init: CD WAD header unreadable on both copies (bad disc?)");
+    unsigned sum_ofs = mp_u32(hdrsec + 20);
+    unsigned dir_sum = mp_u32(hdrsec + 32);
+    unsigned dl_sum  = mp_u32(hdrsec + 36);
+    unsigned st_sum  = mp_u32(hdrsec + 40);
+    w_wad_dup_sec = mp_u32(hdrsec + 24) / SECTOR;
 
     const wadinfo_t *header = (const wadinfo_t *)hdrsec;
-    if (strncmp(header->identification, "IWAD", 4))
-        I_Error("W_Init: CD IWAD id missing (got %.4s)", header->identification);
-
     /* The header arrived through safe PIO and authenticates every generated
-     * region used below.  Only now may the large-window DMA path run.  Legacy
-     * blobs without DUP1/checksums remain entirely on PIO. */
-    if (have_sums)
-        pcfx_cd_ram_enable_fast();
+     * region used below.  Only now may the DMA paths run. */
+    pcfx_cd_ram_enable_fast();
 
     w_numlumps = LONG(header->numlumps);
     unsigned dirofs = (unsigned)LONG(header->infotableofs);   // sector-aligned
@@ -547,28 +565,30 @@ void W_Init(void)
     // all ("W_GetNumForName: TEXTURE1 not found"), so say what actually happened.
     pcfx_boot_progress_set_label("WAD DIRECTORY");
     w_dir = (filelump_t *)Z_Malloc((int)round_sectors(dirbytes), PU_STATIC, NULL);
-    if (!wad_read_region(dirofs, w_dir, dirbytes, dir_sum, have_sums))
+    if (!wad_read_region(dirofs, w_dir, dirbytes, dir_sum))
         I_Error("W_Init: CD WAD directory corrupt on both copies (bad disc?)");
 
-    // Per-lump on-disc lengths + LZ4 flags (sector-aligned table at the blob end).
+    hash_lumps();
+
+    // Per-lump on-disc lengths + LZ4 flags (sector-aligned table behind the directory).
     if (disclen_ofs)
     {
         unsigned dlbytes = (unsigned)w_numlumps * sizeof(unsigned);
         pcfx_boot_progress_set_label("WAD LENGTHS");
         w_disclen = (unsigned *)Z_Malloc((int)round_sectors(dlbytes), PU_STATIC, NULL);
-        if (!wad_read_region(disclen_ofs, w_disclen, dlbytes, dl_sum, have_sums))
+        if (!wad_read_region(disclen_ofs, w_disclen, dlbytes, dl_sum))
             I_Error("W_Init: CD WAD length table corrupt on both copies (bad disc?)");
     }
 
     // Per-lump checksums: the table every later read is verified against. If IT is the
     // thing that came back wrong, drop it and load unverified (as builds before this
     // did) rather than refusing to boot — one bad table is not a reason to stop.
-    if (have_sums && sum_ofs)
+    if (sum_ofs)
     {
         unsigned stbytes = (unsigned)w_numlumps * sizeof(unsigned);
         pcfx_boot_progress_set_label("WAD CHECKSUMS");
         w_lumpsum = (unsigned *)Z_Malloc((int)round_sectors(stbytes), PU_STATIC, NULL);
-        if (!wad_read_region(sum_ofs, w_lumpsum, stbytes, st_sum, have_sums))
+        if (!wad_read_region(sum_ofs, w_lumpsum, stbytes, st_sum))
         {
             Z_Free(w_lumpsum);
             w_lumpsum = NULL;
@@ -580,7 +600,7 @@ void W_Init(void)
     w_comp    = (void **)Z_Calloc(w_numlumps, sizeof(void *), PU_STATIC, NULL);
     lumptag   = (byte *)Z_Malloc(w_numlumps, PU_STATIC, NULL);
     w_pc_mark = (byte *)Z_Malloc(w_numlumps, PU_STATIC, NULL);
-    w_pc_seq  = (int  *)Z_Malloc(w_numlumps * (int)sizeof(int), PU_STATIC, NULL);
+    w_pc_seq  = (pc_seq_t *)Z_Malloc(w_numlumps * (int)sizeof(pc_seq_t), PU_STATIC, NULL);
     classify_lumps();
 
     // Staging buffer: big enough for the largest LZ4 on-disc payload (raw lumps
@@ -634,15 +654,20 @@ static const filelump_t *FindLumpByNum(int num)
 int W_CheckNumForName(const char *name)
 {
     // 8-byte, zero-padded, case-folded key (PNAMES patch names can be lowercase).
-    char key[8];
+    char key[8] __attribute__((aligned(4)));
     memset(key, 0, 8);
     for (int k = 0; k < 8 && name[k]; k++)
         key[k] = toupper((unsigned char)name[k]);
 
-    // Search backwards so a later lump overrides an earlier one of the same name.
-    for (int i = w_numlumps - 1; i >= 0; i--)
-        if (memcmp(key, w_dir[i].name, 8) == 0)
-            return i;
+    // Walked from the highest lump down, so a later lump overrides an earlier one of the
+    // same name.
+    const unsigned k0 = ((const unsigned *)key)[0], k1 = ((const unsigned *)key)[1];
+    for (unsigned i = w_hash_head[name_hash(k0, k1)]; i != HASH_END; i = w_hash_next[i])
+    {
+        const unsigned *n = (const unsigned *)w_dir[i].name;
+        if (n[0] == k0 && n[1] == k1)
+            return (int)i;
+    }
     return -1;
 }
 
@@ -917,12 +942,10 @@ static int pack_read_header(unsigned hdr_off, byte *hdr, unsigned bytes, unsigne
 // load's first CD access is the map's header itself, so the head makes a single jump to
 // this map's region and then streams the whole level gap-free. Shared with W_LoadBootPack.
 //
-// The index is also the bootstrap for every other repair in this file's pack paths — it
-// is what names the duplicate copy's offset — so it cannot itself be repaired FROM that
-// pointer alone. Hence gen_pcfx_packs.py duplicates the index sector at sector 1, and we
-// try, in order: sector 0, sector 1, then both again inside the mirror region (using the
-// mirror offset from whichever of the two sectors carried a plausible one). All four bad
-// means no pack this run: every map falls back to the scattered IWAD path.
+// The index is also the bootstrap for every other repair in this file's pack paths, so
+// it is on the disc four times: sectors 0 and 1, and both again in the second copy of
+// the blob (at a distance fixed at build time, pcfx_dupinfo.h). All four bad means no
+// pack this run: every map falls back to the scattered IWAD path.
 static const byte *w_pack_index_load(void)
 {
     if (w_pack_index) return w_pack_index;
@@ -930,43 +953,20 @@ static const byte *w_pack_index_load(void)
     byte *buf = (byte *)Z_Malloc((int)SECTOR, PU_STATIC, NULL);
     if (!buf) return NULL;
 
-    pcfx_mappack_read(0, buf, SECTOR);
-    unsigned cand = mp_u32(buf + 8);                   /* mirror offset candidate */
-    if (!pack_index_ok(buf))
+    static const unsigned at[4] = { 0, 1, PCFX_PACK_DUP_SECTORS, PCFX_PACK_DUP_SECTORS + 1 };
+    int n = 0;
+    while (!(pcfx_mappack_read(at[n], buf, SECTOR) && pack_index_ok(buf)))
+        if (++n == 4)
+        {
+            w_dup_lost++;
+            lprintf(LO_WARN, "W_PACK: index unreadable — scattered load for every map");
+            Z_Free(buf);
+            return NULL;
+        }
+    if (n)
     {
-        pcfx_cd_ram_force_pio();
-        pcfx_mappack_read(1, buf, SECTOR);             /* the duplicate index sector */
-        int ok = pack_index_ok(buf);
-        if (ok)
-        {
-            w_dup_repairs++;
-            lprintf(LO_WARN, "W_PACK: index repaired from its duplicate sector");
-        }
-        else
-        {
-            if (!cand || (cand % SECTOR))
-                cand = mp_u32(buf + 8);                /* try the other sector's value */
-            unsigned dsec = (cand && (cand % SECTOR) == 0) ? cand / SECTOR : 0;
-            if (dsec)
-            {
-                pcfx_mappack_read(dsec, buf, SECTOR);
-                ok = pack_index_ok(buf);
-                if (!ok)
-                {
-                    pcfx_mappack_read(dsec + 1, buf, SECTOR);
-                    ok = pack_index_ok(buf);
-                }
-            }
-            if (!ok)
-            {
-                w_dup_lost++;
-                lprintf(LO_WARN, "W_PACK: index unreadable — scattered load for every map");
-                Z_Free(buf);
-                return NULL;
-            }
-            w_dup_repairs++;
-            lprintf(LO_WARN, "W_PACK: index repaired from the disc's second copy");
-        }
+        w_dup_repairs++;
+        lprintf(LO_WARN, "W_PACK: index repaired from copy %d", n);
     }
 
     /* The mirror is a byte image of the primary region, so a repair read is just the
@@ -1410,7 +1410,7 @@ void W_PrecacheEnd(void)
                 if (w_comp[k])
                 {
                     const byte *src = w_stage + ((unsigned)LONG(w_dir[k].filepos) - base);
-                    if (clean || lump_sum_ok(k, src))
+                    if (clean || (w_lumpsum && lump_sum_ok(k, src)))
                         memcpy(w_comp[k], src, lump_disc_len(k));
                     else
                         // Still wrong after the duplicate + a retry. Leave it un-resident:
@@ -1530,7 +1530,7 @@ int W_LoadMapPack(void)
     {
         // Geometry prefix [0, gfx_first): decode into lumpcache in w_stage-sized windows
         // (abutting -> ~0 seek). Usually one read; big maps take a few. A single geometry
-        // lump larger than w_stage (rare) is skipped -> read on demand by P_SetupLevel.
+        // lump larger than w_stage (rare) gets a read of its own.
         unsigned g = 0;
         while (g < n_geo)
         {
@@ -1538,7 +1538,29 @@ int W_LoadMapPack(void)
             unsigned first_dlen = PK_DLEN(hdr, g);
             unsigned floor_poff = first_poff & ~(SECTOR - 1u);
             if (round_sectors(first_poff + first_dlen - floor_poff) > w_stage_bytes)
-            { g++; continue; }
+            {
+                // Bigger than staging (E1M6 has one): read into its own cache block. Left
+                // to P_SetupLevel it was a seek to the IWAD in the middle of the load.
+                unsigned L = PK_LUMP(hdr, g), lead = first_poff - floor_poff;
+                if (L < (unsigned)w_numlumps && !lumpcache[L] && !lump_is_lz4((int)L))
+                {
+                    byte *big = (byte *)Z_Malloc((int)round_sectors(lead + first_dlen),
+                                                 lumptag[L], &lumpcache[L]);
+                    if (pack_read_window(base_pay_sec + floor_poff / SECTOR, big,
+                                         lead + first_dlen, hdr, g, g, floor_poff))
+                    {
+                        memmove(big, big + lead, first_dlen);
+                        Z_TrimBlock(big, first_dlen);
+                    }
+                    else
+                    {
+                        Z_Free(big);
+                        lumpcache[L] = NULL;
+                    }
+                }
+                g++;
+                continue;
+            }
             unsigned last = g;
             for (unsigned nx = g + 1; nx < n_geo; nx++)
             {
@@ -1564,14 +1586,25 @@ int W_LoadMapPack(void)
         }
         // Graphics tail: ONE contiguous read straight into the arena chunk (fills it
         // exactly — chunk0 cap == round_sectors(gfx_bytes) from W_PrecacheReserve).
-        pcfx_mappack_read(base_pay_sec + gfx_first / SECTOR, w_arena[0], w_pack_gfx_bytes);
+        // A read that the drive refuses ends at the bad sector. The second copy is read
+        // whole; if that one is refused too, 32 KiB at a time from whichever copy has it,
+        // so that only what is lost on both is left to the repairs below.
+        unsigned gfx_sec = base_pay_sec + gfx_first / SECTOR;
+        if (!pcfx_mappack_read(gfx_sec, w_arena[0], w_pack_gfx_bytes) &&
+            !pcfx_mappack_read(gfx_sec + w_pack_dup_sec, w_arena[0], w_pack_gfx_bytes))
+            for (unsigned at = 0; at < w_pack_gfx_bytes; at += 16u * SECTOR)
+            {
+                unsigned n = w_pack_gfx_bytes - at;
+                if (n > 16u * SECTOR) n = 16u * SECTOR;
+                if (!pcfx_mappack_read(gfx_sec + at / SECTOR, w_arena[0] + at, n))
+                    pcfx_mappack_read(gfx_sec + w_pack_dup_sec + at / SECTOR, w_arena[0] + at, n);
+            }
         // Verified IN PLACE (the arena is the read destination) but PER LUMP, not as one
         // window: this single read is the whole level's graphics (~600 KB), so a
         // whole-window retry would re-transfer all of it — seconds of load — to recover
         // one bad sprite. Instead each bad lump is re-read on its own (a few KB, via
         // w_stage) from the duplicate copy, and only what no copy can supply is
         // un-reserved so the renderer draws nothing for it rather than garbage.
-        int bulk_dma_bad = 0;
         for (unsigned k = n_geo; k < nlumps; k++)
         {
             unsigned lumpnum = PK_LUMP(hdr, k);
@@ -1579,17 +1612,16 @@ int W_LoadMapPack(void)
             byte *dst = w_arena[0] + (poff - gfx_first);
             if (lumpnum >= (unsigned)w_numlumps || !w_comp[lumpnum]) continue;
             if (pack_lump_ok(hdr, k, dst)) continue;
-            if (!bulk_dma_bad)
-            {
-                pcfx_cd_ram_force_pio();
-                bulk_dma_bad = 1;
-            }
             unsigned floor_poff = poff & ~(SECTOR - 1u);
             unsigned span = poff + dlen - floor_poff;
             if (round_sectors(span) <= w_stage_bytes &&
                 pack_read_window(base_pay_sec + floor_poff / SECTOR, w_stage, span,
                                  hdr, k, k, floor_poff))
                 memcpy(dst, w_stage + (poff - floor_poff), dlen);
+            else if (round_sectors(dlen) <= w_stage_bytes &&     // the IWAD has it twice more
+                     wad_read_window((unsigned)LONG(w_dir[lumpnum].filepos), w_stage, dlen,
+                                     (int)lumpnum, (int)lumpnum, 0))
+                memcpy(dst, w_stage, dlen);
             else
                 w_comp[lumpnum] = NULL;
         }

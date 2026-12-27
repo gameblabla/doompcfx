@@ -319,9 +319,13 @@ void STlib_updateBinIcon
  * ----------------------------------------------------------------------- */
 #define HUD_W 256
 #define HUD_H ST_HEIGHT
-#define HUD_Y0 (SCREENHEIGHT - HUD_H)          /* top screen row of the bar */
+#define HUD_Y0 ST_Y          /* top screen row of the bar */
 
 static byte hud_strip[HUD_W * HUD_H] __attribute__((aligned(4)));
+
+/* Cells drawn on since the background was put back, and in the strip before it: only
+ * those can differ from what is on screen. */
+static uint32_t hud_cells[HUD_H / 8], hud_cells_last[HUD_H / 8];
 
 /* Composite one masked patch into the strip at full resolution. x is in 256px
  * bar space; y is the absolute screen row (converted to strip-local). Posts
@@ -332,6 +336,18 @@ void HUD_DrawPatch(int x, int y, const patch_t *patch)
     x -= SHORT(patch->leftoffset);
 
     const int width = SHORT(patch->width);
+
+    int c0 = x >> 3, c1 = (x + width - 1) >> 3;
+    if (c0 < 0) c0 = 0;
+    if (c1 > HUD_W / 8 - 1) c1 = HUD_W / 8 - 1;
+    if (c0 <= c1)
+    {
+        const uint32_t mask = (~0u << c0) & (~0u >> (31 - c1));
+        const int top = y - HUD_Y0, end = top + SHORT(patch->height);
+        for (int r = 0; r < HUD_H / 8; r++)
+            if (r * 8 < end && r * 8 + 8 > top)
+                hud_cells[r] |= mask;
+    }
 
     for (int col = 0; col < width; col++)
     {
@@ -386,7 +402,14 @@ void HUD_BlitStrip(void)
      * the freshly-composited 256x32 strip into the HUD tile CG; pcfx_text_hud_place()
      * (called every frame by ST_Drawer) stamps the BAT cells. Called only on a widget
      * change (ST_doRefresh), so this re-upload is not per-frame. */
-    pcfx_text_hud_update(hud_strip);
+    uint32_t cells[HUD_H / 8];
+    for (int r = 0; r < HUD_H / 8; r++)
+    {
+        cells[r] = hud_cells[r] | hud_cells_last[r];
+        hud_cells_last[r] = hud_cells[r];
+        hud_cells[r] = 0;
+    }
+    pcfx_text_hud_update(hud_strip, cells);
 }
 
 void ST_refreshBackground(void)

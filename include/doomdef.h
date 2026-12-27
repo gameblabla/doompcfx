@@ -114,10 +114,13 @@ typedef enum {
 
 // SCREENWIDTH and SCREENHEIGHT define the visible size.
 // PC-FX: 128 logical columns (fat-pixel -> 256 screen px) x 240 lines, filling
-// the KING 256x240 plane. In-game the 3D view is 240-32 = 208 lines above the
-// 32-line status bar (ST_HEIGHT).
+// the KING 256x240 plane. A CRT hides the first and last lines of it, so in a level
+// OVERSCAN lines at the top and at the bottom stay black: the 3D view is lines
+// 8..199 (VIEWROWS = 192) and the 32-line status bar (ST_HEIGHT) lines 200..231.
 #define SCREENWIDTH 128
 #define SCREENHEIGHT 240
+#define OVERSCAN 8        // whole 8-line text cells: platform/pcfx_text.c
+#define VIEWTOP  OVERSCAN // screen line of view row 0
 #define SCREENPITCH SCREENWIDTH //In shorts.
 // SCREENPITCH is the size of one line in the buffer and
 // can be bigger than the SCREENWIDTH depending on the size

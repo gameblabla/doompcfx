@@ -20,3 +20,12 @@ append src/generated/pcfx_sfx.bin
 append src/generated/pcfx_cdassets.bin
 append src/generated/pcfx_iwad.bin
 append src/generated/pcfx_mappacks.bin
+# Second copies of the assets that are DMA'd straight into KRAM (the IWAD and the
+# map packs carry their own). Must stay last: tools/gen_pcfx_dupinfo.py.
+append src/generated/pcfx_kramdup.bin
+# The data track ends with 150 guard sectors and its 2 s post-gap, all zeroes, and
+# is written as raw sectors with EDC/ECC. The image is ready for pressing as it is:
+# `make ddp` (openddp --no-postgap, the post-gap is already here).
+guard 150
+postgap 150
+mode1raw

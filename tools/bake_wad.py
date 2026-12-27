@@ -1418,6 +1418,47 @@ def repack_map(data, lumps, marker_idx, texmap, flat_names=None):
     }
 
 
+def pcfx_palette(playpal):
+    """PLAYPAL's 14 sub-palettes as the VCE's YUV words. The console needs over a
+    second for this search, so it is done here. Same integer arithmetic as
+    rgb_to_yuv() in platform/i_system_pcfx.c (C division truncates)."""
+    def cdiv(a, b):
+        return a // b if a >= 0 else -(-a // b)
+    def clamp(v, lo, hi):
+        return max(lo, min(hi, v))
+    def conv(r, g, b):
+        y0 = (77 * r + 150 * g + 29 * b) >> 8
+        u4c, v4c = 8 + cdiv(b - y0, 32), 8 + cdiv(r - y0, 18)
+        coloured = max(r, g, b) - min(r, g, b) >= 8
+        best = None
+        for u4 in range(max(u4c - 3, 0), min(u4c + 3, 15) + 1):
+            u = (u4 << 4) - 128
+            for v4 in range(max(v4c - 3, 0), min(v4c + 3, 15) + 1):
+                if coloured and u4 == 8 and v4 == 8:
+                    continue
+                v = (v4 << 4) - 128
+                ro = cdiv(1167 * v, 1024)
+                go = cdiv(-404 * u - 594 * v, 1024)
+                bo = cdiv(2081 * u - v, 1024)
+                y = clamp(cdiv(2 * (r - ro) + 4 * (g - go) + (b - bo) + 3, 7), 0, 255)
+                dr = clamp(y + ro, 0, 255) - r
+                dg = clamp(y + go, 0, 255) - g
+                db = clamp(y + bo, 0, 255) - b
+                err = 2 * dr * dr + 4 * dg * dg + db * db
+                if best is None or err < best[0]:
+                    best = (err, y, u4, v4)
+        _, y, u4, v4 = best
+        return (max(y, 1) << 8) | (u4 << 4) | v4
+    memo = {}
+    out = bytearray()
+    for i in range(14 * 256):
+        rgb = tuple(playpal[i * 3:i * 3 + 3])
+        if rgb not in memo:
+            memo[rgb] = conv(*rgb)
+        out += struct.pack('<H', 0x0088 if i % 256 == 0 else memo[rgb])
+    return bytes(out)
+
+
 def build(data, lumps, texmap, extra=(), replace_by_name=None, map_overrides=None,
           fix_index0=False, texpatches=None, sector_align=0, compress_lumps=False,
           pcfx_textures=False, png_dir=None, texture_png=None, flat_png=None):
@@ -1491,6 +1532,11 @@ def build(data, lumps, texmap, extra=(), replace_by_name=None, map_overrides=Non
                      ', '.join(missing))
         entries += pcfx_pages
 
+    if sector_align:
+        playpal = next((p for n, p in entries if n.upper() == 'PLAYPAL'), b'')
+        if len(playpal) >= 14 * 768:
+            entries.append(('PCFXPAL', pcfx_palette(playpal)))   # I_SetPalletteIndexed_e32
+
     # Lump data alignment. Normally 4 bytes (V810 struct loads). For the CD IWAD
     # (sector_align=2048) each lump STARTS on a 2048-byte CD sector so the runtime
     # can read it with one eris_cd_read_dma(base_lba + filepos/2048, ...) — no
@@ -1511,6 +1557,18 @@ def build(data, lumps, texmap, extra=(), replace_by_name=None, map_overrides=Non
     out = bytearray(b'IWAD' + struct.pack('<ii', 0, 0))
     if compress_lumps:
         out += struct.pack('<I', 0) + b'LZ4C'          # [12:16] disclen_ofs, [16:20] magic
+
+    # CD blob: the three tables W_Init reads (directory, disc lengths, checksums)
+    # sit right behind the header, so boot streams them without a seek to the end.
+    if sector_align:
+        pad(out)
+        infotableofs = len(out)
+        out += bytes(16 * len(entries)); pad(out)
+        disclen_ofs = len(out) if compress_lumps else 0
+        if compress_lumps:
+            out += bytes(4 * len(entries)); pad(out)
+        sum_ofs = len(out)
+        out += bytes(4 * len(entries))
 
     directory = bytearray()
     disc_lens = []                                     # per-lump: on-disc len | (comp<<31)
@@ -1543,15 +1601,19 @@ def build(data, lumps, texmap, extra=(), replace_by_name=None, map_overrides=Non
         n_comp += comp; tot_u += usize; tot_d += len(disc)
 
     pad(out)
-    infotableofs = len(out)
-    out += directory
-
-    disclen_ofs = 0
-    if compress_lumps:
-        pad(out)
-        disclen_ofs = len(out)
-        for dl in disc_lens:
-            out += struct.pack('<I', dl)
+    disclen_bytes = b''.join(struct.pack('<I', dl) for dl in disc_lens)
+    if sector_align:
+        out[infotableofs:infotableofs + len(directory)] = directory
+        if compress_lumps:
+            out[disclen_ofs:disclen_ofs + len(disclen_bytes)] = disclen_bytes
+    else:
+        infotableofs = len(out)
+        out += directory
+        disclen_ofs = 0
+        if compress_lumps:
+            pad(out)
+            disclen_ofs = len(out)
+            out += disclen_bytes
 
     if sector_align:                 # pad the whole blob to a sector boundary
         while len(out) % sector_align:
@@ -1573,15 +1635,10 @@ def build(data, lumps, texmap, extra=(), replace_by_name=None, map_overrides=Non
     #   [20] sum_ofs  [24] mirror_ofs  [28] 'DUP1'
     #   [32] dir_sum  [36] disclen_sum [40] sumtab_sum  [44] hdr_sum (over [0,44))
     if sector_align:
-        sums = bytearray()
-        for s in lump_sums:
-            sums += struct.pack('<I', s)
-        pad(out)
-        sum_ofs = len(out)
-        out += sums
-        while len(out) % sector_align:
-            out += b'\x00'
-        disclen_bytes = out[disclen_ofs:disclen_ofs + 4 * len(disc_lens)] if disclen_ofs else b''
+        sums = b''.join(struct.pack('<I', s) for s in lump_sums)
+        out[sum_ofs:sum_ofs + len(sums)] = sums
+        if not compress_lumps:
+            disclen_bytes = b''
         struct.pack_into('<I', out, 20, sum_ofs)
         struct.pack_into('<I', out, 24, len(out))      # mirror starts right here
         out[28:32] = b'DUP1'

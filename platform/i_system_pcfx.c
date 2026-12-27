@@ -25,6 +25,7 @@
 #include "d_main.h"
 #include "i_system_e32.h"
 #include "z_zone.h"
+#include "global_data.h"
 #include "pcfx_time.h"
 
 #include <pcfx/king.h>
@@ -35,10 +36,15 @@
 
 #include "pcfx.h"
 #include "pcfx_kram.h"
+#include "bench_mark.h"
 #include "pcfx_present.h"
 #include "pcfx_weapon.h"
 #include "pcfx_text.h"
 #include "pcfx_boot.h"
+#include "pcfx_wad.h"       /* attempts, recovery, LBA bias */
+#include "pcfx_sum32.h"
+#include "pcfx_dupinfo.h"   /* generated: PCFX_SKY_SUM */
+#include "w_wad.h"
 #include "pcfx_sky.h"       /* generated RAINBOW sky params (PCFX_SKY_BYTES, ...) */
 
 /* The RAINBOW sky stream is embedded on the CD (cdlink `append`) and DMA'd into
@@ -52,6 +58,10 @@
 #define BINARY_LBA_SRC_GENERATED_PCFX_SKY_BIN 300u
 #endif
 #define SKY_LBA (BINARY_LBA_SRC_GENERATED_PCFX_SKY_BIN)
+#ifndef BINARY_LBA_SRC_GENERATED_PCFX_KRAMDUP_BIN
+#define BINARY_LBA_SRC_GENERATED_PCFX_KRAMDUP_BIN 9000u
+#endif
+#define KRAMDUP_LBA (BINARY_LBA_SRC_GENERATED_PCFX_KRAMDUP_BIN)
 
 /* -------------------------------------------------------------- framebuffer */
 /* There is NO system-RAM backbuffer. The DOOM drawers write pixels straight into
@@ -76,16 +86,19 @@ int I_GetVideoHeight_e32(void) { return SCREENHEIGHT; }
 #define PRESENT_X_WORDS  4                   /* (256-240)/2 = 8 px = 4 words     */
 #define PRESENT_Y        40                  /* (240-160)/2                      */
 
-static int s_back_page = 1;    /* buffer being drawn this frame (0..2)          */
-static int s_display_buf = 0;  /* buffer currently latched for display (0..2)   */
+/* Screen line of row 0 of a page drawn in the current game state. */
+#define PAGE_TOP()  (_g->gamestate == GS_LEVEL ? VIEWTOP : 0)
+
+static int s_back_page = 1;    /* buffer being drawn this frame (0..3)          */
+static int s_display_buf = 0;  /* buffer currently latched for display (0..3)   */
 
 /* Deferred gameplay presentation state (machinery further down, contract in
  * platform/pcfx_present.h). */
-int g_pcfx_present_pend;       /* nonzero: s_pend_buf awaits its flip           */
-int g_pcfx_rainbow_pend;       /* nonzero: the sky needs its per-field re-arm   */
+volatile pcfx_flip_t g_pcfx_flip;
+int g_pcfx_upload_pend;        /* nonzero: VDC uploads of the last frame to do  */
 int g_pcfx_palette_pend;       /* nonzero: staged VCE colors await blanking      */
 static int s_triple = 0;       /* gameplay triple-buffer (deferred present) mode */
-static int s_pend_buf = -1;    /* buffer awaiting its flip                      */
+static int s_pend_buf = -1;    /* buffer handed to g_pcfx_flip                  */
 
 /* Intermission/finale "static two-buffer" mode. Instead of the per-frame page
  * flip, the intermission pre-renders both framebuffers (buffer 0 = no "you are
@@ -96,13 +109,18 @@ static int s_pend_buf = -1;    /* buffer awaiting its flip                      
 static int s_im_mode = 0;
 static int s_im_show = 0;
 
-/* Point BG0 (and its sub layer) at the pixel data for framebuffer `page` (0..2).
- * CG base is in 1024-word units: 0/32/128 (buffer 2 lives at word 0x20000, the
- * bit-17 half — its CG base selects microprogram fetch bank B, which
+/* Point BG0 (and its sub layer) at the pixel data for framebuffer `page` (0..3).
+ * CG base is in 1024-word units: 0/128/32/160 (buffers 1 and 3 live in the
+ * bit-17 half — their CG base selects microprogram fetch bank B, which
  * king_video_init programs as a mirror of bank A; pcfxemu king.c likewise
  * selects MPROGData[8..] when cg & 0x20000). */
-static void king_set_display_page(int page)
+static void king_set_display_page(int page, int top)
 {
+    /* Screen line of row 0.  The page has 256 rows and wraps: a level's view is
+     * shown VIEWTOP lines down, below rows 248..255, which stay black.  Pictures
+     * fill the screen from line 0, so the scroll belongs to the flip. */
+    king_set_scroll(KING_BG0, 0, -top);
+    king_set_scroll(KING_BG0SUB, 0, -top);
     uint32_t cg = pcfx_fb_page_base(page) / KRAM_CG_UNIT;
     king_set_bat_cg_addr(KING_BG0, 0, cg);
     king_set_bat_cg_addr(KING_BG0SUB, 0, cg);
@@ -234,10 +252,6 @@ uint32_t pcfx_fb_display_base(void)
  * transparent (palette index 0, Y=0) — i.e. the sky-flat areas the renderer
  * leaves as index 0. It scrolls horizontally with the view angle for free. */
 
-/* The RAINBOW output starts at this scanline; re-arming its transfer must happen
- * once per field, after the visible area (matches the pcfv reference player). */
-#define RAINBOW_RESTART_RASTER 248u
-
 /* RAINBOW control ports 0x200..0x214 (direct out.b/out.h).
  *
  * Control (0x204) = 3, NOT 1: bit0 enables the decoder, and bit1 (0x2) selects
@@ -261,17 +275,27 @@ static void rainbow_setup(void)
         : : [z] "r" (zero), [c] "r" (control) : "r10", "memory");
 }
 
-static void rainbow_set_hscroll(int hscroll)
+/* Pan. Endless mode wraps the source column at 256, so only 8 bits matter. */
+static inline void rainbow_set_hscroll(unsigned hscroll)
 {
-    uint16_t lo = (uint16_t)(hscroll & 0xff);
-    uint16_t hi = (uint16_t)((hscroll >> 8) & 0x01);
-    __asm__ volatile (
-        "out.b %[lo],0x200[r0]\n"
-        "out.b %[hi],0x202[r0]\n"
-        : : [lo] "r" (lo), [hi] "r" (hi) : "memory");
+    __asm__ volatile ("out.b %0,0x200[r0]" : : "r" (hscroll & 0xffu) : "memory");
 }
 
-/* DMA the compressed sky stream from the CD into KRAM page 1 (once, at init).
+/* The pan that goes with the frame just rendered.
+ *
+ * Doom draws sky column (viewangle + xtoviewangle[x]) >> 22: 256 columns to a
+ * quarter turn, the texture repeating four times around. xtoviewangle falls from
+ * +45 to -45 degrees across the 256-pixel view, i.e. it is 128 - x in columns, so
+ * the texture runs right to left on screen. gen_pcfx_sky.py stores it mirrored
+ * (decoded pixel i = column 255 - i), which leaves i = x + 127 - (viewangle >> 22). */
+extern unsigned int viewangle;   /* r_hotpath.c */
+static inline unsigned rainbow_view_hscroll(void)
+{
+    return 127u - (viewangle >> 22);
+}
+
+/* DMA the compressed sky stream from the CD into KRAM page 1. Nothing else uses
+ * that KRAM, so one load (at the first level) lasts for the whole run.
  * The HuC6271 RAINBOW decoder only accepts KRAM data delivered by the KING's
  * SCSI/CD DMA engine — the CPU KRAM write port does NOT feed it (that path left
  * the layer blank). So the sky lives on the disc and is read straight into KRAM
@@ -310,154 +334,109 @@ static inline void scsi_clear_phase_irq(void)
     pcfx_irq_restore(psw);
 }
 
-/* eris_cd_read_kram is declared by <eris/cd.h> and called directly. */
-
-/* All three CD->KRAM loads below (sky, ADPCM bank, raw framebuffer pictures)
- * prefer real KING DMA (eris_cd_read_kram, libpcfx/src/cd.c), armed COUNT-0
- * (phase-driven) rather than with the transfer's exact byte count -- immune to
- * both modeled real-hardware CD errata by construction, real hardware-DMA speed
- * instead of a CPU byte pump, and the same shape real commercial PC-FX titles
- * built with the official PC-FXGA/GMAKER SDK use for their own bulk CD loads
- * (see pcfxemu's docs/cd-loading-survey.md; verified against 4 real disc images
- * with pcfxemu's CD_XFER_DEBUG profiler: zero CPU-PIO reads across all four).
- * BUT: on the one real console this port is tested on, the DMA paths currently
- * fail outright (boot dies at the first read), so the CPU-PIO path is back as
- * an automatic sticky fallback -- see cd_kram_read() below. */
-
-/* CD -> KRAM with automatic KING-DMA <-> CPU-PIO fallback.
+/* ---- CD -> KRAM: the sky, the ADPCM bank, the full-screen pictures ----------
  *
- * The mode is a PREFERENCE, never a verdict. This used to be a sticky one-shot
- * probe — first load tries DMA with a 4-attempt budget, and whichever path lost
- * is never tried again — which is the same antipattern pcfx_wad.c already had
- * removed: a single unlucky read (a marginal CD-R sector, a drive still
- * spinning up) permanently disables a working path for the whole session, and
- * the shrunken probe budget makes that unlucky read far more likely. Here the
- * preference only decides which path is tried FIRST; both stay available on
- * every call, at the full attempt budget, and a success on the other path just
- * reorders the next call.
+ * One READ(10) drained by one count-0 (phase-driven) KING DMA, the shape with the good
+ * record on a console (eris_cd_read_kram); CPU PIO when that breaks. What landed is read
+ * back and summed against the build's checksum: a GOOD status says nothing about the
+ * bytes. Every asset is on the disc twice (tools/gen_pcfx_dupinfo.py).
  *
- * `page1` selects the CPU write-cursor page for the PIO fallback and the D31
- * verify page for DMA; the DMA engine itself takes its page from REG.0F, which
- * the caller has already routed. NOT used for the RAINBOW sky: its decoder only
- * accepts KRAM data delivered by the SCSI-DMA engine. */
-#define CD_KRAM_DMA 1
-#define CD_KRAM_PIO 2
-#ifdef PCFX_CD_FORCE_PIO
-static int s_cd_kram_pref = CD_KRAM_PIO;  /* debug knob: exercise PIO first on emu */
-#else
-static int s_cd_kram_pref = CD_KRAM_DMA;
-#endif
+ * The caller has routed the SCSI DMA to the page (REG.0F). `addr` carries the CPU's page
+ * in D31. `pio` = 0 for the RAINBOW stream: its decoder only takes KRAM data that the
+ * SCSI DMA delivered. */
+#define CD_KRAM_SLICE 512u               /* SLICE in tools/gen_pcfx_dupinfo.py */
 
-static void rainbow_clear_kram(void);    /* defined below */
-static void tetsu_apply_layer_mix(int);  /* defined below */
-
-static int cd_kram_read(unsigned lba, unsigned kram_word, unsigned bytes, int page1)
+static unsigned kram_sum(unsigned addr, unsigned bytes)
 {
-    unsigned addr = kram_word | (page1 ? 0x80000000u : 0u);
-    int ok;
-
-    if (s_cd_kram_pref == CD_KRAM_DMA) {
-        if (eris_cd_read_kram(lba, addr, bytes))
-            return 1;
-        ok = eris_cd_read_kram_pio(lba, addr, 1, bytes);
-        if (ok)
-            s_cd_kram_pref = CD_KRAM_PIO;   /* try the winner first next time */
-        return ok;
+    unsigned buf[CD_KRAM_SLICE / 4], h = 0;
+    for (unsigned at = 0; at < bytes; at += CD_KRAM_SLICE) {
+        uint32_t psw = pcfx_irq_save();
+        king_set_kram_read(addr + at / 2u, 1);
+        king_kram_read_bytes((u8 *)buf, CD_KRAM_SLICE);
+        pcfx_irq_restore(psw);
+        h = ((h << 5) | (h >> 27)) ^ pcfx_sum32(buf, CD_KRAM_SLICE);
     }
-
-    if (eris_cd_read_kram_pio(lba, addr, 1, bytes))
-        return 1;
-    ok = eris_cd_read_kram(lba, addr, bytes);
-    if (ok)
-        s_cd_kram_pref = CD_KRAM_DMA;
-    return ok;
+    return h;
 }
 
-static void rainbow_load_cd(void)
+static int cd_kram_read(unsigned lba, unsigned addr, unsigned bytes, unsigned sum, int pio)
 {
-    unsigned bytes = (PCFX_SKY_BYTES + 2047u) & ~2047u;   /* whole CD sectors */
-    king_set_page_setting(KPS_SCSI1 | KPS_RAINBOW1 | KPS_ADPCM1);  /* DMA -> page 1 */
-    pcfx_boot_progress_set_io("SKY", SKY_LBA, bytes / 2048u);
-    if (!eris_cd_read_kram(SKY_LBA, KRAM_RAINBOW_WORD | 0x80000000u, bytes)) {
-        /* The RAINBOW decoder only accepts KRAM data delivered by the KING
-         * SCSI-DMA engine, so there is no CPU-PIO fallback for the sky. Boot
-         * on with a black (all-zero, chroma-keyed transparent) sky instead of
-         * dying: a real-hardware burn should still reach gameplay and report
-         * the verdict on the diag panel. */
-        rainbow_clear_kram();
-        tetsu_apply_layer_mix(0);   /* unfed RAINBOW = garbage on hw: hide it */
-        pcfx_boot_progress_set_note("SKY READ FAIL");
+    static int dma_dead;
+    int ok = 0;
+
+    lba += g_cd_lba_bias;
+    eris_cd_set_attempts(PCFX_CD_ATTEMPTS);
+    for (int round = 0; round < 3 && !ok; round++) {
+        if (round)
+            pcfx_cd_recover();
+        for (int copy = 0; copy < 2 && !ok; copy++) {
+            unsigned at = lba + (copy ? KRAMDUP_LBA - SKY_LBA : 0u);
+            int got = 0;
+#ifndef PCFX_CD_FORCE_PIO
+            if (!pio || !dma_dead)
+                got = eris_cd_read_kram(at, addr, bytes);
+#endif
+            if (!got && pio && (dma_dead || !pcfx_cd_media_error())) {
+                got = eris_cd_read_kram_pio(at, addr, 1, bytes);
+                if (got) dma_dead = 1;
+            }
+            ok = got && kram_sum(addr, bytes) == sum;
+        }
     }
     scsi_clear_phase_irq();
     eris_cdda_notify_cd_read();
-    king_set_page_setting(KPS_RAINBOW1 | KPS_ADPCM1);   /* bg/scsi page 0, rb/adpcm 1 */
+    return ok;
 }
 
-/* Generic CD -> KRAM (page 1) DMA via the KING SCSI engine. Used to load the
- * ADPCM SFX bank straight into KRAM at boot (platform/i_sound_pcfx.c) — no RAM
- * staging copy and no per-word CPU loop, exactly like the sky above. `bytes` is
- * rounded up to whole CD sectors. The byte-for-byte KRAM image is identical to the
- * old write_kram little-endian packing (LE CPU: source byte N lands at KRAM byte N),
- * so the bank plays the same. */
-int pcfx_king_dma_cd_to_kram(unsigned lba, unsigned kram_word, unsigned bytes)
+static int rainbow_load_cd(void)
+{
+    unsigned bytes = (PCFX_SKY_BYTES + 2047u) & ~2047u;   /* whole CD sectors */
+    int ok;
+    king_set_page_setting(KPS_SCSI1 | KPS_RAINBOW1 | KPS_ADPCM1);  /* DMA -> page 1 */
+    pcfx_boot_progress_set_io("SKY", SKY_LBA, bytes / 2048u);
+    /* On failure the caller leaves the plane off (black sky; an unfed decoder shows
+     * garbage on hardware). */
+    ok = cd_kram_read(SKY_LBA, KRAM_RAINBOW_WORD | 0x80000000u, bytes, PCFX_SKY_SUM, 0);
+    if (!ok)
+        pcfx_boot_progress_set_note("SKY READ FAIL");
+    king_set_page_setting(KPS_RAINBOW1 | KPS_ADPCM1);   /* bg/scsi page 0, rb/adpcm 1 */
+    return ok;
+}
+
+/* CD -> KRAM page 1 (the ADPCM bank). `bytes` rounds up to whole CD sectors. */
+int pcfx_king_dma_cd_to_kram(unsigned lba, unsigned kram_word, unsigned bytes, unsigned sum)
 {
     unsigned rd = (bytes + 2047u) & ~2047u;
     int ok;
     king_set_page_setting(KPS_SCSI1 | KPS_RAINBOW1 | KPS_ADPCM1);
     pcfx_boot_progress_set_io("KRAM", lba, rd / 2048u);
-    ok = cd_kram_read(lba, kram_word, rd, 1);
-    scsi_clear_phase_irq();
-    eris_cdda_notify_cd_read();
+    ok = cd_kram_read(lba, kram_word | 0x80000000u, rd, sum, 1);
     king_set_page_setting(KPS_RAINBOW1 | KPS_ADPCM1);
     return ok;
 }
 
-/* CD -> KRAM page 0 (the FRAMEBUFFER page) DMA. Same SCSI engine as above, but the
- * SCSI target page is 0 (KPS_SCSI1 CLEARED) so a raw framebuffer-word picture streams
- * straight into a framebuffer buffer with no LZ4 decode and no per-word CPU blit — the
- * "CD => KRAM DMA" title path (platform/pcfx_cdasset.c). `kram_word` is a within-page-0
- * word offset (0 or KFB_PAGE_WORDS for the two buffers); `bytes` rounds up to sectors.
- * DMA only into the HIDDEN (back) buffer so the transfer never shows mid-scanout. */
-void pcfx_king_dma_cd_to_fb(unsigned lba, unsigned kram_word, unsigned bytes)
+/* CD -> KRAM page 0, the framebuffer page: a raw picture (platform/pcfx_cdasset.c) with
+ * no decode and no CPU blit. Only into a buffer that is not on screen. */
+int pcfx_king_dma_cd_to_fb(unsigned lba, unsigned kram_word, unsigned bytes, unsigned sum)
 {
     unsigned rd = (bytes + 2047u) & ~2047u;
     king_set_page_setting(KPS_RAINBOW1 | KPS_ADPCM1);   /* SCSI -> page 0 */
     pcfx_boot_progress_set_io("FRAMEBUFFER", lba, rd / 2048u);
-    if (!cd_kram_read(lba, kram_word, rd, 0)) {
-        int dpath, dphase, dstatus, dtries;
-        eris_cd_get_diag(&dpath, &dphase, &dstatus, &dtries);
-        I_Error("CD framebuffer read failed: LBA %u, %u sectors"
-                " (path %d phase %d st %d try %d)",
-                lba, rd / 2048u, dpath, dphase, dstatus, dtries);
-    }
-    scsi_clear_phase_irq();
-    eris_cdda_notify_cd_read();
-    king_set_page_setting(KPS_RAINBOW1 | KPS_ADPCM1);
+    return cd_kram_read(lba, kram_word, rd, sum, 1);
 }
 
-/* Zero the RAINBOW sky's KRAM region (page 1, the words the decoder reads). The
- * HuC6271 then decodes all-zero DCT blocks -> Y=U=V=0 pixels, which the emulator's
- * (and hardware's) chroma key turns transparent, so the layer contributes nothing
- * and the black backdrop shows. This is how the sky is "blacked out" off the field.
- * CPU KRAM writes address king->KRAM[page] directly (via the cursor's page bit),
- * independent of the page-setting register, so this is safe to call any time. */
-static void rainbow_clear_kram(void)
+/* Whether the RAINBOW sky is composited. It is only meaningful during gameplay
+ * (GS_LEVEL); on the title, menus, intermission and finale it must be gone so it
+ * can't bleed through the framebuffer's index-0 (transparent) pixels. */
+static int s_rainbow_active = 0;   /* does the game want the sky right now?      */
+static int s_rainbow_loaded = 0;   /* is the sky stream in KRAM?                 */
+
+/* At boot, right in front of the sound bank on the disc: a level start then has no seek
+ * back for it. */
+void pcfx_sky_preload(void)
 {
-    unsigned words = ((PCFX_SKY_BYTES + 2047u) & ~2047u) / 2u;  /* match the load */
-    /* Interrupt-atomic (boot-time only; the timer misses a few ticks). */
-    uint32_t psw = pcfx_irq_save();
-    king_kram_set_cursor_page(KRAM_RAINBOW_WORD, 1, 1);
-    for (unsigned i = 0; i < words; i++) write_kram(0);
-    pcfx_irq_restore(psw);
+    s_rainbow_loaded = rainbow_load_cd();
 }
-
-/* Whether the RAINBOW sky is shown this frame. The sky is only meaningful during
- * actual gameplay (GS_LEVEL); on the title, menus, intermission and finale it must
- * be gone so it can't bleed through the framebuffer's index-0 (transparent) pixels.
- * We keep the per-field re-arm running unconditionally (see the presenter) and just
- * swap what sits in the sky's KRAM: the decoded sky, or zeros (= transparent). */
-static int s_rainbow_active = 0;   /* is the sky composited right now?           */
-static int s_rainbow_loaded = 0;   /* is the sky stream currently in KRAM?       */
 
 /* Tetsu layer mix and the sky's on/off switch.
  *
@@ -504,176 +483,83 @@ static void tetsu_apply_layer_mix(int rainbow_on)
                               1, 1, 1, 0, 0, 0, rainbow_on ? 1 : 0);
 }
 
-static void rainbow_rearm(void);
-static void rainbow_stop(void);
-static int s_rb_armed_field;
+/* The per-field arm. The HuC6271 decodes exactly one field per arm (KING
+ * REG.40..44), so it must be re-armed on every one of them, between the end of
+ * one transfer and the start of the next. The millisecond timer interrupt does it
+ * (platform/pcfx_timer_irq.S): the window is over 2 ms long, so a tick always lands
+ * in it whatever the renderer is doing. Polling from the renderer, as this port
+ * used to, missed 62% of the fields. Nonzero = blocks to decode; 0 = off. */
+extern volatile uint32_t g_pcfx_rainbow_blocks;
+
+static void rainbow_start(void)
+{
+#ifndef DEV_RB_NO_REARM
+    g_pcfx_rainbow_blocks = PCFX_SKY_BLOCK_COUNT;
+#endif
+}
+
+/* Stop arming, and clear the transfer enable so no further field is decoded. */
+static void rainbow_stop(void)
+{
+    uint32_t psw = pcfx_irq_save();
+    g_pcfx_rainbow_blocks = 0;
+    king_reg16(0x40, 0x0000);
+    pcfx_irq_restore(psw);
+}
 
 void I_SetRainbowActive_e32(int on)
 {
     on = on ? 1 : 0;
     if (on == s_rainbow_active) return;
     s_rainbow_active = on;
-    /* Opens/closes the poll gate that keeps the per-field re-arm running. */
-    g_pcfx_rainbow_pend = on;
-#ifdef DEV_RB_NO_REARM
-    g_pcfx_rainbow_pend = 0;
-#endif
     if (on) {
-        if (!s_rainbow_loaded) { rainbow_load_cd(); s_rainbow_loaded = 1; }
-        /* Decode a field BEFORE the plane is enabled. An idle HuC6271 still
-         * presents whatever it last produced, so enabling the plane first
-         * would flash that stale content for up to one field. */
-        rainbow_rearm();
-        s_rb_armed_field = 1;
-        tetsu_apply_layer_mix(1);
-        /* Enter the deferred triple-buffer present for gameplay. Buffer 2
-         * joins the flip rotation on the next present; it powers up as KRAM
-         * garbage and rows the view never repaints (208..239, behind the HUD
-         * tiles) would otherwise carry it forever, so clear it once here. */
+        if (!s_rainbow_loaded)
+            s_rainbow_loaded = rainbow_load_cd();   /* failed: retried next level */
+        if (s_rainbow_loaded) {
+            /* Decode a field BEFORE the plane is enabled: an idle HuC6271 still
+             * presents whatever it last produced. The arm may just miss the
+             * first of these blanks; then its field ends at the third. */
+            rainbow_set_hscroll(rainbow_view_hscroll());
+            rainbow_start();
+            for (int field = 0; field < 3; field++)
+                video_wait_vsync();
+            tetsu_apply_layer_mix(1);
+        }
+        /* Enter the deferred triple-buffer present for gameplay. Buffers 2
+         * and 3 join the flip rotation; they power up as KRAM garbage, and rows the view never repaints (192..255: behind the HUD
+         * tiles and in the overscan border) would otherwise carry it forever, so clear them once here. */
         if (!s_triple) {
             pcfx_kram_fill_guarded(pcfx_fb_page_base(2), 0, KFB_PAGE_WORDS);
+            pcfx_kram_fill_guarded(pcfx_fb_page_base(3), 0, KFB_PAGE_WORDS);
             s_triple = 1;
         }
     } else {
-        /* Hide the plane FIRST, then tear the decoder down: everything that
-         * follows (the flush, the KRAM clear) runs with the sky already out of
-         * the mix, so none of it can be seen. */
+        /* Hide the plane FIRST, then stop the decoder. */
         tetsu_apply_layer_mix(0);
         rainbow_stop();
-        s_rb_armed_field = 0;
         /* Leave gameplay: finish any outstanding flip, then hand back to the
          * classic synchronous 2-buffer presenter on buffers {0,1}. The display
-         * may legitimately sit on buffer 2 for one more frame (the old scene,
+         * may legitimately sit on buffer 2 or 3 for one more frame (the old scene,
          * exactly what the classic path also leaves on screen); the next
          * classic present flips away from it. */
         pcfx_present_flush();
         s_triple = 0;
-        if (s_back_page == 2) {
+        if (s_back_page >= 2) {
             s_back_page = (s_display_buf == 0) ? 1 : 0;
             g_pcfx_fb_base = pcfx_fb_page_base(s_back_page);
         }
-        rainbow_clear_kram();
-        s_rainbow_loaded = 0;
     }
-}
-
-/* Arm the RAINBOW decode for ONE field (KING regs 0x40..0x44). The HuC6271
- * decodes exactly one frame per arm, so this must be called every field (during
- * vblank) or the layer goes blank — the once-at-init arm the port used before is
- * why the sky never appeared. Mirrors the pcfv reference's start_rainbow_frame. */
-#ifndef RB_SRC_ADDR
-#define RB_SRC_ADDR  (KRAM_RAINBOW_WORD)
-#endif
-/* Interrupt-atomic, and not optionally so: this is SIX KING 0x600/0x604
- * register-select/data pairs and the single most-executed KING run in the
- * program (once every field, forever). By the silicon-verified rule in pcfx.h,
- * a firing ~1 ms interval-timer IRQ inside such a run corrupts the access -- so
- * leaving it unguarded put a ~1 ms window over six writes, 60 times a second.
- * The registers it can land in are exactly the ones that decide how much sky
- * appears: 0x43 is a 5-bit BLOCK COUNT (a corrupted value decodes fewer than
- * the 15 strips the image needs, so the picture stops partway down), 0x42 the
- * start raster, 0x41 the source address. None of this reproduces on pcfxemu,
- * which performs KING accesses atomically. */
-static void rainbow_rearm(void)
-{
-    uint32_t psw = pcfx_irq_save();
-    king_reg16(0x40, 0x0000);
-    king_reg32(0x41, (uint32_t)RB_SRC_ADDR);
-    king_reg16(0x42, (uint16_t)PCFX_SKY_TRANSFER_START);
-    king_reg16(0x43, (uint16_t)PCFX_SKY_BLOCK_COUNT);
-    king_reg16(0x44, 0x0000);
-    king_reg16(0x40, 0x0001);
-    pcfx_irq_restore(psw);
-}
-
-/* Park the HuC6271: clear the transfer-enable bit so no further field is
- * decoded. Paired with the CR plane-enable in tetsu_apply_layer_mix() — the
- * plane bit is what makes the sky invisible, this is what stops the decoder
- * from sitting on a stale field behind it. Interrupt-atomic for the usual
- * reason (a timer IRQ inside a KING 0x600/0x604 pair corrupts the access). */
-static void rainbow_stop(void)
-{
-    uint32_t psw = pcfx_irq_save();
-    king_reg16(0x40, 0x0000);
-    pcfx_irq_restore(psw);
-}
-
-/* One arm per field: none leaves the layer blank for that field, two costs KRAM
- * bandwidth for nothing. "A new field has begun" is detected from the raster
- * counter WRAPPING (a lower value than the last one seen) rather than from
- * observing it below RAINBOW_RESTART_RASTER. This is polled, not
- * interrupt-driven, so requiring a poll inside a particular sub-range to clear
- * the flag is a race the wrap test does not have: any two polls that straddle a
- * field boundary see it. */
-static int s_rb_armed_field = 0;
-static unsigned s_rb_last_raster = 0;
-
-/* The window in which an arm is both safe and effective: from the raster at
- * which this field's transfer has finished, to the end of the field.
- *
- * NOT widenable, and in particular not movable into the real blanking interval
- * that everything else in this file just moved into. The sky's transfer start
- * raster is PCFX_SKY_TRANSFER_START (6), and the HuC6271 does not decode the
- * stream in one burst there -- it decodes progressively down the field to feed
- * the layer. rainbow_rearm() opens with REG.40 = 0, so an arm issued before
- * that decode has finished aborts it and the rest of the field loses its sky.
- * (Measured in the sibling wolf-pcfx port, whose floor layer is the same
- * mechanism: moving the lower bound to 60 blacked out the ceiling band and the
- * far floor.) 248 is where the decode is reliably done. */
-#define RAINBOW_REARM_LAST_RASTER 261u
-
-/* Re-arm for the coming field if the raster is in the window and this field has
- * not been armed yet. NEVER spins -- it is called from the render-phase poll
- * sites, where blocking would cost frame time; a field whose window is missed
- * simply goes un-armed. */
-static void rainbow_poll_rearm(unsigned raster)
-{
-    if (raster < s_rb_last_raster)
-        s_rb_armed_field = 0;         /* counter wrapped: a new field began */
-    s_rb_last_raster = raster;
-
-    if (s_rb_armed_field ||
-        raster < RAINBOW_RESTART_RASTER || raster > RAINBOW_REARM_LAST_RASTER)
-        return;
-    rainbow_rearm();
-    s_rb_armed_field = 1;
 }
 
 /* ------------------------------------ deferred gameplay presentation -------
  * (call contract in platform/pcfx_present.h)
  *
  * While s_triple is set (gameplay), I_FinishUpdate_e32 does not wait for the
- * raster at all: it marks the just-rendered buffer PENDING, re-aims the
- * drawers at the third framebuffer, and returns. pcfx_present_poll() — called
- * from the tic wait loop and between rendered subsectors/visplanes/sprites —
- * performs the presentation the moment the raster is inside the safe window:
- *
- *   line  248..261: the RAINBOW finished this field's transfer; KING regs
- *                   0x40..44 may be re-armed for the next field;
- *   raster 262,0..21: VERTICAL BLANKING (C6261 EVB=22/SVB=262) -- where the
- *                   page flip, the VCE palette burst and the VDC uploads go.
- *
- * That second line used to read "lines 208..239: the flip is invisible (BG0
- * rows 208..239 sit behind the opaque VDC HUD tiles; everything >= 240 is
- * vblank)". Nothing >= 240 is vblank: per C6261's own vertical timing the
- * active image runs to raster 261, so the whole [208..258] action window was
- * active display, and the flip, the KING page/CG/affine reassert and the
- * palette burst were all being issued mid-picture. See pcfx_raster_in_vblank()
- * in platform/pcfx.h for the derivation, the three manual clauses that forbids,
- * and why pcfxemu shows none of it. Hiding a torn BG0 raster behind the opaque
- * status bar does not cover any of it either: REG.0F is vblank-only regardless
- * of what is composited on top, and VCE palette noise is a whole-output effect
- * that the HUD tiles share the palette with.
- *
- * So the poll now arms the sky in [248..261] (unchanged -- see
- * rainbow_poll_rearm) and does everything else in the real interval, ordered
- * shortest-deadline-first with the raster re-read between steps. The
- * present_spin_to() climb from the flip up to 248 is gone with it: the flip now
- * happens AFTER this field's arm window rather than before it, so there is
- * nothing left to climb to, which also deletes up to 40 lines of blocking from
- * the present path (MICRO-OPT-NEXT-STEPS.md "two field locks"). A frame that
- * misses every window is caught by pcfx_present_flush() at the next
- * I_FinishUpdate, degrading to exactly the old synchronous cost. */
+ * raster at all: it leaves the just-rendered buffer in g_pcfx_flip, re-aims the
+ * drawers at the next free framebuffer, and returns.  The timer interrupt flips
+ * in vertical blanking (raster 262, 0..21: C6261 EVB=22/SVB=262).  Everything from
+ * 22 to 261 is active picture, the status bar included: BG registers act at once
+ * (C6272_2 3.6.6), and palette writes put noise on the whole output. */
 #if defined(SERIAL_LOG) || defined(COARSE_RENDER_PROFILE)
 extern uint32_t g_bl_vsync, g_bl_upload, g_bl_rearm;
 #endif
@@ -682,54 +568,18 @@ void pcfx_present_poll(void)
 {
     unsigned r = pcfx_tetsu_raster_stable();
 
-    /* Field-rate work first, and unconditionally: the sky must be re-armed on
-     * every field, not on every presented frame (see g_pcfx_rainbow_pend in
-     * pcfx_present.h). This is why the poll no longer returns early on
-     * !g_pcfx_present_pend -- that gate is what limited the sky to the fields
-     * a flip happened to land in. Its window is the tail of ACTIVE display,
-     * which is legal for these registers -- see the block comment above. */
-    if (g_pcfx_rainbow_pend)
-        rainbow_poll_rearm(r);
-
-    if (!pcfx_raster_in_vblank(r))
-        return;
-
-    /* The page flip goes first. It is short (a dozen KING select/data pairs)
-     * and it is the one step with a hard deadline inside the interval: REG.0F
-     * is vblank-only (C6272_1 (23)) and the CG base / affine reassert are
-     * immediate-effect registers that visibly disturb whatever raster they land
-     * on (C6272_2 3.6.6). Doing it before the variable-length palette and VDC
-     * work means a long burst can never push it back out into the picture,
-     * which is what the old ordering did. */
-    if (g_pcfx_present_pend) {
-        king_set_display_page(s_pend_buf);
-        s_pend_buf = -1;
-        g_pcfx_present_pend = 0;
-    }
-
-    /* Then the staged VCE palette. C6261 2.1.3 (5): palette RAM writes during
-     * display put noise on screen, so this has to be inside the interval too --
-     * and it is the burst that actually threatens to outlast it (a damage,
-     * pickup or radiation-suit tint restages all 256 entries at once).
-     *
-     * RE-READ the raster instead of reusing `r`. `r` was sampled before the
-     * flip, and on hardware every KING access costs real time; carrying a stale
-     * raster across a variable-length step is how the old body could believe it
-     * was still in its window when the beam had already left it. */
-    if (g_pcfx_palette_pend) {
-        if (!pcfx_raster_in_vblank(pcfx_tetsu_raster_stable()))
-            return;
+    /* C6261 2.1.3 (5): palette RAM writes during display put noise on screen. */
+    if (g_pcfx_palette_pend && pcfx_raster_in_vblank(r)) {
         pcfx_palette_flush();
+        r = pcfx_tetsu_raster_stable();
     }
 
-    /* Finally the VDC pattern/SAT publish. Last because it is by far the
-     * longest (a changed weapon frame streams thousands of halfwords) and the
-     * only step designed to survive overrunning: pcfx_weapon_present() uploads
-     * into the INACTIVE pattern bank and publishes the SAT naming it only once
-     * both planes are complete, so a missed SATB latch just repeats the
-     * previous coherent pair for one field. */
-    if (!pcfx_raster_in_vblank(pcfx_tetsu_raster_stable()))
+    /* The VDCs copy the SAT behind the last line of the bar (raster 254): an upload
+     * at any other time shows with the next field, as one in blanking would.  Changed
+     * patterns go to the bank that is not shown (pcfx_weapon_present). */
+    if (!g_pcfx_upload_pend || g_pcfx_flip.pend || (r >= 246u && r < PCFX_VBLANK_SVB))
         return;
+    g_pcfx_upload_pend = 0;
 
 #if defined(SERIAL_LOG) || defined(COARSE_RENDER_PROFILE)
     {
@@ -746,7 +596,13 @@ void pcfx_present_poll(void)
 void pcfx_present_flush(void)
 {
     uint32_t spin = 0;
-    while (g_pcfx_present_pend && spin++ < 4000000u)
+    while (g_pcfx_flip.pend && spin++ < 4000000u)
+        ;
+    if (s_pend_buf >= 0) {
+        s_display_buf = s_pend_buf;
+        s_pend_buf = -1;
+    }
+    for (spin = 0; g_pcfx_upload_pend && spin < 4000000u; spin++)
         pcfx_present_poll();
 }
 
@@ -755,27 +611,14 @@ static void pcfx_rainbow_init(void)
     /* Route RAINBOW + ADPCM to KRAM page 1 (framebuffer stays on page 0). */
     king_set_page_setting(KPS_RAINBOW1 | KPS_ADPCM1);
     rainbow_setup();
-#ifdef DEV_RAINBOW_TEST
-    rainbow_load_cd();     /* DMA the sky from the disc into KRAM page 1 */
-    s_rainbow_loaded = 1; s_rainbow_active = 1; g_pcfx_rainbow_pend = 1;
-#else
-    /* Boot lands on the title screen, where the sky must NOT show. Zero the sky
-     * KRAM (which powers up as 0xFF garbage) so the decoder yields a transparent
-     * layer; the sky is DMA'd in on the first transition into GS_LEVEL via
-     * I_SetRainbowActive_e32(true), and cleared again when leaving gameplay. */
-    rainbow_clear_kram();
-#endif
-    /* Arm the first field ONLY if the sky is meant to be on (the presenter
-     * re-arms every field after that). Boot is not: arming an inactive decoder
-     * had it chewing through the zeroed stream and emitting an opaque band of
-     * direct YUV that the plane-enable bit below now keeps out of the mix
-     * anyway — but there is no reason to run it at all. */
-    if (s_rainbow_active)
-        rainbow_rearm();
-    else
-        rainbow_stop();
+    /* Boot lands on the title screen, where the sky must NOT show: decoder
+     * stopped, plane off, until I_SetRainbowActive_e32(true). */
+    rainbow_stop();
 
 #ifdef DEV_RAINBOW_TEST
+    s_rainbow_loaded = rainbow_load_cd();
+    s_rainbow_active = 1;
+    rainbow_start();
     /* Diagnostic: demo-exact full-screen RAINBOW (rainbow priority 7, BG fully
      * OFF, microprogram off) to isolate whether the transfer+data decode. */
     king_disable_microprogram();
@@ -802,7 +645,6 @@ static void pcfx_rainbow_init(void)
      * sky decoder on screen underneath every transparent loading page). */
     tetsu_apply_layer_mix(s_rainbow_active);
 #endif
-    rainbow_set_hscroll(0);   /* fixed RAINBOW image: no horizontal scroll */
 }
 
 static void king_video_init(void)
@@ -931,13 +773,10 @@ static void king_video_init(void)
                               TETSU_COLORS_256, TETSU_COLORS_16,
                               1, 0, 1, 0, 0, 0, 0);
 
-    /* Clear all three framebuffers AND the BG-cache slot to index 0. Buffers
-     * 0/1 are in KRAM bank A and buffers 2/3 at 0x20000/0x28000 are in bank B,
-     * and C6272_1 1.3 forbids a single transfer crossing a bank boundary (the
-     * write cursor auto-increments within the 17-bit address field, holding the
-     * D17 bank bit), so this is necessarily two runs — one per bank. */
-    pcfx_kram_fill_guarded(pcfx_fb_page_base(0), 0, KRAM_PAGE_WORDS * 2);
-    pcfx_kram_fill_guarded(pcfx_fb_page_base(2), 0, KRAM_PAGE_WORDS * 2);
+    /* Clear the framebuffers AND the BG-cache slot to index 0, one run each:
+     * C6272_1 1.3 forbids a single transfer crossing a bank boundary. */
+    for (int buf = 0; buf <= (int)KFB_BG_CACHE_BUF; buf++)
+        pcfx_kram_fill_guarded(pcfx_fb_page_base(buf), 0, KRAM_PAGE_WORDS);
 
     /* Neutral-black VCE palette until the first real palette upload, so an
      * undefined power-up palette can't flash on real hardware. Seed only the
@@ -946,7 +785,7 @@ static void king_video_init(void)
     pcfx_palette_stage(PCFX_PAL_BOOT);
     pcfx_palette_flush_in_blank();
 
-    king_set_display_page(0);
+    king_set_display_page(0, 0);
     s_back_page = 1;
     g_pcfx_fb_base = pcfx_fb_page_base(s_back_page);
 }
@@ -1109,6 +948,20 @@ void pcfx_text_palette_now(void)
 static uint16_t (*s_pal_all)[256];
 static int s_pal_all_valid;
 
+/* tools/bake_wad.py converts the 14 palettes at build time (lump PCFXPAL): the search
+ * above takes the console 1.1 s. It stays for WADs baked without the lump. */
+static void pal_all_get(void)
+{
+    if (s_pal_all) return;
+    int lump = W_CheckNumForName("PCFXPAL");
+    if (lump >= 0 && W_LumpLength(lump) == PAL_NUMPALS * 512) {
+        s_pal_all = (void *)W_CacheLumpNum(lump);
+        s_pal_all_valid = s_pal_all[0][0] == 0x0088;   /* (an unreadable lump is blank) */
+    } else {
+        s_pal_all = Z_Malloc(PAL_NUMPALS * 512, PU_STATIC, NULL);
+    }
+}
+
 static void convert_palette(const byte *pallete, uint16_t *dst)
 {
     /* Index 0 is transparent (Y=0) so the RAINBOW sky shows through the sky-flat
@@ -1127,9 +980,7 @@ void I_SetPalletteIndexed_e32(int pal, int gamma, const byte *playpal)
     if (pal < 0) pal = 0;
     if (pal >= PAL_NUMPALS) pal = PAL_NUMPALS - 1;
 
-    if (!s_pal_all)
-        s_pal_all = Z_Malloc(PAL_NUMPALS * 256 * (int)sizeof(uint16_t),
-                             PU_STATIC, NULL);
+    pal_all_get();
 
     if (!s_pal_all_valid) {
         for (int p = 0; p < PAL_NUMPALS; p++)
@@ -1164,9 +1015,7 @@ void I_SetPalletteIndexed_e32(int pal, int gamma, const byte *playpal)
  * boot lands them beside the other statics at the bottom of the heap. */
 void I_PreallocStatics_e32(void)
 {
-    if (!s_pal_all)
-        s_pal_all = Z_Malloc(PAL_NUMPALS * 256 * (int)sizeof(uint16_t),
-                             PU_STATIC, NULL);
+    pal_all_get();
     if (!s_vce_pal_stage)
         s_vce_pal_stage = Z_Malloc(256 * (int)sizeof(uint16_t),
                                    PU_STATIC, NULL);
@@ -1204,7 +1053,7 @@ void I_PrepareLevelLoad_e32(void)
     /* Static intermission mode can leave g_pcfx_fb_base aimed at either of its
      * two pre-rendered pages. Hand control back to the normal presenter first.
      * WI_End's later pcfx_im_end() call is intentionally a no-op. The displayed
-     * buffer is tracked explicitly (it can be any of the three during
+     * buffer is tracked explicitly (it can be any of the four during
      * gameplay); the I_SetRainbowActive_e32(0) above already flushed any
      * pending deferred flip, so s_display_buf is final here. */
     pcfx_im_end();
@@ -1214,17 +1063,17 @@ void I_PrepareLevelLoad_e32(void)
      * KING page cannot tear visibly. Use a true index-0 page so restoring the
      * font colors below reveals only the VDC loading text.
      *
-     * Then clear the OTHER two flip buffers as well. All three re-enter the
+     * Then clear the OTHER flip buffers as well. All of them re-enter the
      * rotation as soon as gameplay resumes, and the renderer only repaints the
-     * 3D view — BG0 rows 208..239 are never drawn, because the opaque VDC HUD
+     * 3D view — BG0 rows 192..255 are never drawn, because the opaque VDC HUD
      * tiles cover them (that is exactly why the deferred presenter flips in that
      * band). Any pixel there keeps the PREVIOUS level's scene, or, on the first
      * load of a run, KRAM power-up garbage, for as long as the buffer lives.
      * Buffer 2 was already being cleared once for this reason when the triple
      * rotation was first entered; buffers 0 and 1 were not, and a level load is
      * the one moment with seconds to spare, so clear the set. Each buffer is
-     * its own fill: 0/1 sit in KRAM bank A and 2 in bank B, and C6272_1 1.3
-     * forbids one transfer crossing the bank boundary. */
+     * its own fill: C6272_1 1.3 forbids one transfer crossing the bank
+     * boundary. */
     pcfx_kram_fill_guarded(pcfx_fb_page_base(display_page), 0, KFB_PAGE_WORDS);
     for (int buf = 0; buf < KFB_NUM_BUFS; buf++)
         if (buf != display_page)
@@ -1278,7 +1127,7 @@ void I_FinishUpdate_e32(const byte *srcBuffer, const byte *pallete,
     {
         video_wait_vsync();
         pcfx_palette_flush();
-        king_set_display_page(s_im_show);
+        king_set_display_page(s_im_show, 0);
         pcfx_weapon_present();   /* upload the hidden-weapon SAT (D_Display parked it) */
         pcfx_text_present();
         return;
@@ -1301,6 +1150,7 @@ void I_FinishUpdate_e32(const byte *srcBuffer, const byte *pallete,
 #if defined(SERIAL_LOG) || defined(COARSE_RENDER_PROFILE)
         uint64_t _tf = itu_ticks();
 #endif
+        BENCH_MARK(BM_FRAME(pcfx_fb_page_base(page)));
         pcfx_present_flush();
 #if defined(SERIAL_LOG) || defined(COARSE_RENDER_PROFILE)
         {
@@ -1312,9 +1162,18 @@ void I_FinishUpdate_e32(const byte *srcBuffer, const byte *pallete,
         }
 #endif
         pcfx_text_stage();           /* snapshot the finished VDC text tilemap */
+        BENCH_MARK(BM_FLUSHED);
         s_pend_buf = page;
-        g_pcfx_present_pend = 1;
-        s_back_page = 3 - s_display_buf - page;  /* neither shown nor pending */
+        g_pcfx_flip.cg = pcfx_fb_page_base(page) / KRAM_CG_UNIT;
+        g_pcfx_flip.scroll = -VIEWTOP;
+        g_pcfx_flip.hscroll = rainbow_view_hscroll() & 0xffu;  /* the sky turns with its frame */
+        g_pcfx_upload_pend = 1;
+        g_pcfx_flip.pend = 1;
+        /* The next buffer lies in the bank the pending one is not in, so the
+         * BG fetch does not hold up the drawers once this frame is shown. */
+        s_back_page = (page + 1) & 3;
+        if (s_back_page == s_display_buf)
+            s_back_page ^= 2;            /* same bank, not on screen */
         g_pcfx_fb_base = pcfx_fb_page_base(s_back_page);
         return;
     }
@@ -1323,33 +1182,6 @@ void I_FinishUpdate_e32(const byte *srcBuffer, const byte *pallete,
     uint64_t _tv = itu_ticks();
 #endif
 #ifndef DEV_NO_PRESENT_VSYNC
-    /* ORDER: sky arm, THEN vblank. The arm window ([248..261], see
-     * rainbow_poll_rearm) sits just BEFORE the blanking interval within a
-     * field, so taking it first is a short forward spin from wherever the frame
-     * ended and leaves the interval itself entirely for the flip and the
-     * palette. Doing it the other way round -- which is what this path did
-     * while it believed blanking started at 240 -- now costs a ~230-line climb
-     * back round to 248, i.e. exactly the ~15 ms/frame wrap the comment that
-     * used to sit below the flip was written to avoid. */
-#ifndef DEV_RB_NO_REARM
-    if (s_rainbow_active && !s_rb_armed_field)
-    {
-#if defined(SERIAL_LOG) || defined(COARSE_RENDER_PROFILE)
-        uint64_t _tr = itu_ticks();
-#endif
-        {
-            uint32_t spin = 0;
-            while (pcfx_tetsu_raster_stable() < RAINBOW_RESTART_RASTER
-                   && spin++ < 200000u) { }
-        }
-        rainbow_rearm();
-        s_rb_armed_field = 1;
-#if defined(SERIAL_LOG) || defined(COARSE_RENDER_PROFILE)
-        g_bl_rearm += (uint32_t)(itu_ticks() - _tr);
-#endif
-    }
-#endif
-
     /* DEV_NO_PRESENT_VSYNC measures what triple buffering is worth WITHOUT a
      * third buffer.  Skipping the wait flips BG0's CG base mid-scanline: the
      * lines already scanned came from the old page and the rest come from the
@@ -1385,12 +1217,7 @@ void I_FinishUpdate_e32(const byte *srcBuffer, const byte *pallete,
 #ifndef DEV_NO_PRESENT_VSYNC
     pcfx_palette_flush();
 #endif
-    king_set_display_page(page);       /* tear-free: latch in real vblank now */
-
-    /* (The RAINBOW re-arm used to sit here, after the flip, spinning up to
-     * raster 248. It now runs BEFORE the vblank wait above -- see the ORDER
-     * note there. Same one arm per field, but reached by a short forward spin
-     * instead of a wrap all the way round the field.) */
+    king_set_display_page(page, PAGE_TOP());       /* tear-free: latch in real vblank now */
 
     /* Flush the VDC weapon sprites, still inside vblank / at the top of the frame,
      * well before the beam reaches the bottom-of-screen weapon — so the pattern
