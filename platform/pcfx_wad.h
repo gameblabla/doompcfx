@@ -18,6 +18,7 @@ int pcfx_wad_read(unsigned sector_off, void *buf, unsigned bytes);
 void pcfx_cd_init(void);
 /* Bus reset, then wait until the drive is ready again (a disc put back, a wedged bus). */
 void pcfx_cd_recover(void);
+int  pcfx_cd_unstick(void);     /* after a failed read: 1 = the drive held the bus and was reset */
 extern int g_cd_lba_bias;           /* add to every LBA built into the program */
 
 /* Attempts at one copy before the caller turns to the other. The drive has already read a

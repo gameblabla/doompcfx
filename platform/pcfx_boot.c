@@ -28,6 +28,7 @@
  */
 #include "pcfx.h"
 #include "pcfx_kram.h"
+#include "pcfx_dbg.h"
 #include "pcfx_boot.h"
 #include "pcfx_time.h"   /* video_wait_vsync() -- see bar_kram_guard() */
 #include "pcfx_present.h" /* pcfx_present_fatal */
@@ -145,8 +146,12 @@ static unsigned blank_lines_left(unsigned r)
 
 static void bar_kram_guard(unsigned words)
 {
-    for (;;) {
+    /* Not for ever: the fatal error panel is drawn through here, also when it is the raster
+     * that stands still. */
+    static unsigned char dead;
+    for (unsigned n = 0; !dead; n++) {
         unsigned r = pcfx_tetsu_raster_stable();
+        dead = n > 3u;
         if (blank_lines_left(r) * BLANK_WORDS_PER_LINE >= words)
             return;
         video_wait_vsync();     /* next rising edge = a full blank window */
@@ -267,6 +272,12 @@ static void tiny_putc(unsigned x, unsigned y, int ch,
     pcfx_irq_restore(psw);
 }
 
+#ifdef DEV_HWDEBUG
+static unsigned s_panel_dy;          /* the fatal panel goes below the recorder (pcfx_dbg.h) */
+#else
+#define s_panel_dy 0u
+#endif
+
 static void tiny_line(unsigned y, const char *text, unsigned fg, unsigned bg)
 {
     unsigned n = 0;
@@ -275,7 +286,7 @@ static void tiny_line(unsigned y, const char *text, unsigned fg, unsigned bg)
     unsigned width = n ? n * STATUS_ADVANCE - 1u : 0u;
     unsigned x = (KFB_ROW_WORDS - width) / 2u;
     for (unsigned i = 0; i < n; i++, x += STATUS_ADVANCE)
-        tiny_putc(x, y, text[i], fg, bg);
+        tiny_putc(x, y + s_panel_dy, text[i], fg, bg);
 }
 
 static unsigned append_text(char *dst, unsigned n, unsigned cap, const char *src)
@@ -304,7 +315,7 @@ static unsigned append_uint(char *dst, unsigned n, unsigned cap, unsigned value)
 static void panel_clear(unsigned y0, unsigned y1, unsigned idx)
 {
     for (unsigned y = y0; y < y1; y++)
-        bar_hline(y, 0, KFB_ROW_WORDS, idx);
+        bar_hline(y + s_panel_dy, 0, KFB_ROW_WORDS, idx);
 }
 
 /* Redraw one text row of the diag panel: blank its 5-px band (plus 1 px of
@@ -577,6 +588,10 @@ void pcfx_fatal_blink(const char *message)
 {
     pcfx_present_fatal();
     s_base = pcfx_fb_display_base();
+#ifdef DEV_HWDEBUG
+    if (dbg_enabled())
+        s_panel_dy = 40u;
+#endif
     fatal_panel_draw(message);
 
     for (;;) {

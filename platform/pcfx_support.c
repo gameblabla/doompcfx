@@ -10,6 +10,7 @@
 
 #include "pcfx.h"
 #include "pcfx_time.h"
+#include "pcfx_dbg.h"
 #include "doomtype.h"
 #include "lprintf.h"          /* I_Error */
 
@@ -75,6 +76,38 @@ void pcfx_crash(uint32_t ecr, uint32_t eipc, uint32_t lp, uint32_t sp)
 {
     I_Error("CPU EXCEPTION %04x\nPC %08x LP %08x\nSP %08x",
             (unsigned)(ecr & 0xFFFFu), (unsigned)eipc, (unsigned)lp, (unsigned)sp);
+}
+
+/* A loop without an end in the game used to be a picture that stands still, and nothing to
+ * tell where. While a level runs the timer interrupt watches g_pcfx_watch, the ms clock
+ * at the last frame (0 = off), and comes here when none was finished for ten seconds.
+ * Behind PC and LP: the return addresses on the stack, the innermost first. Look them up
+ * with llvm-symbolizer or llvm-nm in the build/doom_pcfx.elf of that disc.
+ * No panel although the picture stands still = interrupts are off, or the CPU is dead. */
+volatile uint32_t g_pcfx_watch;
+
+void pcfx_watch_kick(int in_level)
+{
+    g_pcfx_watch = in_level ? g_ms_irq | 1u : 0;
+    dbg_enable(in_level != 0);
+}
+
+void pcfx_stuck(uint32_t pc, uint32_t lp, uint32_t sp)
+{
+    extern const char _stack[], _etext[];      /* the linker script's __stack and __etext */
+    uint32_t ret[6] = { 0 };
+    unsigned n = 0;
+
+    for (uint32_t at = (sp + 3u) & ~3u; n < 6u && at + 4u <= (uint32_t)_stack; at += 4u) {
+        uint32_t v = *(const uint32_t *)at;
+        /* behind a jal: opcode 101011 in the halfword four bytes before */
+        if (v > 0x8004u && v < (uint32_t)_etext && !(v & 1u) &&
+            (*(const uint16_t *)(v - 4u) >> 10) == 0x2Bu)
+            ret[n++] = v;
+    }
+    I_Error("GAME STUCK PC %06x LP %06x\nSP %06x IN %06x %06x\n%06x %06x %06x %06x",
+            (unsigned)pc, (unsigned)lp, (unsigned)sp, (unsigned)ret[0], (unsigned)ret[1],
+            (unsigned)ret[2], (unsigned)ret[3], (unsigned)ret[4], (unsigned)ret[5]);
 }
 
 static void clock_start(void)
@@ -311,6 +344,18 @@ void rprof_endframe(void)
 }
 #endif
 
+void pcfx_wait_hsyncs(unsigned n)
+{
+    /* A raster is 1365 clocks, a turn of this loop at least 4 (add 1, taken branch 3).
+     * Counted, not read from 0x300: every sound start waits here in mid-picture. */
+    unsigned turns = n * (1365u / 4u + 1u);
+    __asm__ volatile ("1: add -1, %0\n\tbne 1b" : "+r"(turns) : : "cc");
+}
+
+/* A turn reads the raster twice, over 20 clocks: this is more than 5 fields.  Longer only
+ * delays the fatal error panel when the raster stands still. */
+#define VSYNC_SPINS 100000u
+
 /* Block until the next vblank rising edge (used by the presenter for page-flip
  * timing). Still polled off the tetsu raster -- the page flip wants to land in
  * vblank, which a 1 ms timer IRQ can't pinpoint. Bounded spin so a wedged VCE
@@ -319,10 +364,10 @@ void video_wait_vsync(void)
 {
     uint32_t spin = 0;
     /* wait for end of any current vblank */
-    while (pcfx_in_vblank() && spin++ < 2000000u) { }
+    while (pcfx_in_vblank() && spin++ < VSYNC_SPINS) { }
     spin = 0;
     /* wait for start of the next vblank */
-    while (!pcfx_in_vblank() && spin++ < 2000000u) { }
+    while (!pcfx_in_vblank() && spin++ < VSYNC_SPINS) { }
 }
 
 /* A completed hidden page may be selected during a vblank that is already in
@@ -335,5 +380,5 @@ void video_wait_present_vsync(void)
         return;
 
     uint32_t spin = 0;
-    while (!pcfx_in_vblank() && spin++ < 2000000u) { }
+    while (!pcfx_in_vblank() && spin++ < VSYNC_SPINS) { }
 }

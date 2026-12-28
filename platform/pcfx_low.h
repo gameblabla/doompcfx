@@ -31,7 +31,7 @@
 
 #define PCFX_LOW_BASE   0x7000
 #define PCFX_LOW_SIZE   0x0800
-#define PCFX_LOW_SAVE   0x77C0      /* registers of the kernels, 9 words */
+#define PCFX_LOW_SAVE   0x77C0      /* registers of the kernels, 11 words */
 
 #ifndef __ASSEMBLER__
 extern int pcfx_low_valid;

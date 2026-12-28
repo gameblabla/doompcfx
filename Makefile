@@ -100,6 +100,7 @@ CFLAGS    := $(OPT) $(INLINE_OPT) -fomit-frame-pointer -fno-builtin -ffunction-s
 # cold ones, so placement costs no RAM.  After changing hot code or compiler flags
 # run `make icache` and re-measure.  ICACHE_LD= links
 # without it.
+# --wrap: platform/pcfx_wad.c bounds the library's wait for a silent drive.
 # An older compiler (see OLD_INLINER) gets no layout unless ICACHE_LD is given, e.g.
 # after a `make icache` with that compiler.
 ICACHE_LD ?= $(if $(OLD_INLINER),,platform/icache.ld)
@@ -107,6 +108,7 @@ LDSCRIPT  := $(OBJDIR)/doom.x
 LDFLAGS   := -L$(GFX_BUILD) \
              -L$(V810_SYSROOT)/lib \
              -T $(LDSCRIPT) \
+             --wrap=_eris_scsi_eat_data_in \
              $(GFX_BUILD)/crt0.o --gc-sections
 LIBS      := -lgamefx -lc -lsim -lgcc
 
@@ -365,8 +367,10 @@ $(OBJDIR)/platform/i_sound_pcfx.o: $(SFX_H)
 SKY_H   := src/generated/pcfx_sky.h
 SKY_BIN := src/generated/pcfx_sky.bin
 # Encoded at the finest quality that fits these. Use -B on $(SKY_H) after changing them.
+# A strip that is not in the HuC6271 within its 16 rasters is INVALID (C6271 chapter 3), and
+# the CPU competes for the same bus: keep it at half of what fits.
 RAINBOW_MAX_BYTES ?= 16384
-RAINBOW_MAX_STRIP_BYTES ?= 2048
+RAINBOW_MAX_STRIP_BYTES ?= 1024
 $(SKY_H) $(SKY_BIN) &: tools/gen_pcfx_sky.py tools/rainbow_trellis.c tools/gen_pcfx_rainbow_bg.py tools/gen_pcfx_sfx.py $(SFX_H) $(SFX_WAD) Makefile
 	@mkdir -p src/generated
 	python3 tools/gen_pcfx_sky.py $(SFX_WAD) $(SKY_H) --sfx-header $(SFX_H) \
@@ -458,6 +462,7 @@ cd: out.bin cdlink.txt $(CDLINK) $(SKY_BIN) $(SFX_BIN) $(CDA_BIN) $(CDWAD_BIN) $
 	$(CDLINK) cdlink.txt $(TARGET)
 	@cmp src/generated/lbas.h $(OBJDIR)/lbas.pass1 || \
 	  { echo "the program changed size between the link passes: run make again"; exit 1; }
+	@python3 tools/check_disc.py $(TARGET).cue
 	@echo "built $(TARGET).cue / $(TARGET).bin  (program $$(stat -c%s $(BIN)) bytes, $(words $(CDDA_WAVS)) CD-DA tracks)"
 
 # DDP 2.00 fileset for a pressing plant.

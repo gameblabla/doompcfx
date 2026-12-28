@@ -79,7 +79,9 @@ void I_StartTic (void)
 #ifdef __v810__
 /* platform/i_sound_pcfx.c. Declared here rather than pulling a platform header
  * into portable engine code. */
+#include "pcfx_dbg.h"
 void pcfx_cdda_pump(void);
+void pcfx_watch_kick(int in_level);     /* platform/pcfx_support.c */
 #endif
 
 void I_StartFrame (void)
@@ -89,7 +91,14 @@ void I_StartFrame (void)
      * the manager needs a regular tick to notice and restart playback; this is
      * the one place in D_DoomLoop that runs every frame in every game state
      * (title, menu, level, intermission). */
+    dbg_phase(DBG_PUMP);
     pcfx_cdda_pump();
+    dbg_phase(DBG_PUMPED);
+    pcfx_watch_kick(_g->gamestate == GS_LEVEL);
+#ifdef DEV_HWDEBUG
+    if (_g->gamestate == GS_LEVEL && _g->player.mo)
+        dbg_frame(_g->gametic, _g->player.mo->x, _g->player.mo->y, _g->player.mo->angle);
+#endif
 #endif
 }
 

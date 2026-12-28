@@ -76,6 +76,7 @@
 #include "pcfx_weapon.h"  /* VDC hardware weapon sprites */
 #include "pcfx_weapons.h" /* generated weapon frame/cell/palette tables */
 #include "bench_mark.h"
+#include "pcfx_dbg.h"
 #include "pcfx_present.h" /* pcfx_present_tick(): deferred flip poll between draw units */
 
 /* clang inlines single-caller statics whatever their size; past 1 KiB a hot
@@ -1134,12 +1135,14 @@ static void R_DrawFuzzColumn (const draw_column_vars_t *dcvars)
     /* fullcolormap entries are pre-doubled fat pixels; take the dark map's index 0. */
     unsigned short fuzz = fullcolormap[6*256];
 
+    uint32_t psw = pcfx_irq_save();     /* a KING stream is not interrupted: pcfx.h */
     FB_col((unsigned)dcvars->x, (unsigned)dc_yl);
 
     do
     {
         FB_put(fuzz);
     } while(--count);
+    pcfx_irq_restore(psw);
 }
 
 #ifdef PCFX_TEXTURE_PAGES
@@ -2166,6 +2169,7 @@ static boolean R_FrameBgMaskedRecordPost(const draw_column_vars_t *dcvars)
     unsigned fracstep = dcvars->iscale << COLEXTRABITS;
     unsigned frac = (dcvars->texturemid +
         (dcvars->yl - centery) * dcvars->iscale) << COLEXTRABITS;
+    uint32_t psw = pcfx_irq_save();
     FB_col((unsigned)dcvars->x, (unsigned)dcvars->yl);
     for (unsigned i = 0; i < count; i++)
     {
@@ -2174,6 +2178,7 @@ static boolean R_FrameBgMaskedRecordPost(const draw_column_vars_t *dcvars)
         FB_put(pixel);
         frac += fracstep;
     }
+    pcfx_irq_restore(psw);
 
     frame_bg_mask_used += bytes;
     frame_bg_mask_entry_posts++;
@@ -2244,8 +2249,10 @@ R_FrameBgMaskedReplay(const drawseg_t *ds, unsigned x)
         const uint16_t *pixels = (const uint16_t *)(post + 2);
 #ifdef PCFX_FRAME_BG_MASK_PERSIST_FORCE_OFF
         R_FrameBgMarkDirty(x, (int)y, (int)(y + count - 1u), false);
+        uint32_t psw = pcfx_irq_save();
         FB_col(x, y);
         pcfx_span_cached16(count, pixels);
+        pcfx_irq_restore(psw);
 #ifdef SERIAL_LOG
         g_rp_masked_wall_pixels += count;
 #endif
@@ -2269,8 +2276,10 @@ R_FrameBgMaskedReplay(const drawseg_t *ds, unsigned x)
         if (first <= last)
         {
             unsigned write_count = last - first + 1u;
+            uint32_t psw = pcfx_irq_save();
             FB_col(x, first);
             pcfx_span_cached16(write_count, pixels + first - y);
+            pcfx_irq_restore(psw);
 #ifdef SERIAL_LOG
             g_rp_masked_wall_pixels += write_count;
 #endif
@@ -2388,8 +2397,13 @@ R_FrameBgCapture(const player_t *player)
 
     /* The independent KING read cursor can snapshot the hidden KRAM page after
      * opaque walls/planes without disturbing the direct write cursor. */
-    king_kram_set_read(g_pcfx_fb_base, 1);
-    pcfx_kram_read_cached16(PLANESPAN_CACHE_PIXELS, frame_bg_pixels);
+    for (unsigned at = 0; at < PLANESPAN_CACHE_PIXELS; at += SCREENWIDTH)
+    {
+        uint32_t psw = pcfx_irq_save();
+        king_kram_set_read(g_pcfx_fb_base + at, 1);
+        pcfx_kram_read_cached16(SCREENWIDTH, frame_bg_pixels + at);
+        pcfx_irq_restore(psw);
+    }
 
     frame_bg_signature = R_FrameBgSignature(player);
     frame_bg_viewx = player->mo->x;
@@ -2418,8 +2432,13 @@ static inline void R_FrameBgReplay(void)
     {
         /* The first use of a page after a new background capture is an exact
          * full replay.  From then on, only masked/sprite damage is repaired. */
-        FB_span(0, 0);
-        pcfx_span_cached16(PLANESPAN_CACHE_PIXELS, frame_bg_pixels);
+        for (unsigned at = 0; at < PLANESPAN_CACHE_PIXELS; at += SCREENWIDTH)
+        {
+            uint32_t psw = pcfx_irq_save();
+            FB_at(g_pcfx_fb_base + FB_YOFFSET(0) + at, 1);
+            pcfx_span_cached16(SCREENWIDTH, frame_bg_pixels + at);
+            pcfx_irq_restore(psw);
+        }
         frame_bg_page_valid[page] = true;
 #ifndef PCFX_FRAME_BG_MASK_PERSIST_FORCE_OFF
         if (frame_bg_mask_restore_top)
@@ -2446,10 +2465,12 @@ static inline void R_FrameBgReplay(void)
             if (top != 0xffu)
             {
                 unsigned bottom = frame_bg_dirty_bottom[page][x];
+                uint32_t psw = pcfx_irq_save();
                 FB_col(x, top);
                 pcfx_column_cached16(bottom - top + 1,
                     frame_bg_pixels + top * SCREENWIDTH + x,
                     SCREENWIDTH * sizeof(*frame_bg_pixels));
+                pcfx_irq_restore(psw);
             }
         }
     }
@@ -2621,12 +2642,14 @@ static void R_DrawSpans64(const pcfx_run_t *r, const pcfx_run_t *end)
     do
     {
         unsigned position = r->position;
+        uint32_t psw = pcfx_irq_save();
         king_kram_set_cursor(r->cursor, 1);
         for (unsigned n = r->count; n; n--)
         {
             FB_put(LIT_TEXEL(r->colormap, r->texels[((position >> 4) & 0x0fc0) | (position >> 26)]));
             position += r->step;
         }
+        pcfx_irq_restore(psw);
     } while (++r != end);
 }
 
@@ -2653,9 +2676,11 @@ static void R_DoDrawPlane(visplane_t *pl)
                 if (yl != -1 && yl <= yh)
                 {
                     int count = yh - yl + 1;
+                    uint32_t psw = pcfx_irq_save();
                     FB_col((unsigned)x, (unsigned)yl);
                     while (count-- > 0)
                         FB_put(0);   /* index 0 = transparent -> RAINBOW sky */
+                    pcfx_irq_restore(psw);
                 }
             }
         }
@@ -4514,8 +4539,10 @@ void R_RenderPlayerView (player_t* player)
 #ifdef SERIAL_LOG
     R_ProfileBeginFrame();
 #endif
-    if (!pcfx_low_valid)
+    if (!pcfx_low_valid) {
         R_LowTables();
+        dbg_low_filled();
+    }
 
 #ifdef PCFX_TEXTURE_PAGES
     if (R_FrameBgProbe(player))

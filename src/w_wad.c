@@ -60,6 +60,7 @@
 
 #include "pcfx_wad.h"      /* pcfx_wad_read: CD -> RAM, owns the blob's base LBA */
 #include "pcfx_dupinfo.h"  /* generated: where the second copies are */
+#include "pcfx_time.h"         /* pcfx_watch_kick */
 #include "pcfx_mappack.h"  /* pcfx_mappack_read: per-map contiguous asset pack blob */
 #include "pcfx_boot.h"     /* boot percentage + current CD-loading operation */
 extern unsigned g_cd_read_cmds, g_cd_read_sectors, g_cd_seek_ms;  /* CD diagnostics (pcfx_wad.c) */
@@ -191,7 +192,9 @@ static void w_stage_ensure(void)
 void W_BeginGameplay(void)  { w_in_gameplay = 1;
                               if (w_stage)   { Z_Free(w_stage);   w_stage = 0; }
                               if (w_protect) { Z_Free(w_protect); w_protect = 0; } }
-void W_EndGameplay(void)    { w_in_gameplay = 0; }
+/* A level load, the intermission, the finale, the title: the CD may be read again, and that
+ * may take longer than the watch over the game loop allows a frame. */
+void W_EndGameplay(void)    { w_in_gameplay = 0; pcfx_watch_kick(0); }
 
 /* On-disc byte length of a lump (compressed size when LZ4'd, else == its size). */
 static unsigned lump_disc_len(int i)
@@ -1984,6 +1987,8 @@ const void* W_CacheLumpNum(int lump)
             load_from_cd_into_cache(lump);
         }
     }
+    else if (w_in_gameplay)
+        return W_EmptyLump();       // no lump of any kind is read from the CD in a level
     else if (w_stage && lumptag[lump] == PU_STATIC && lump_disc_len(lump) <= SECTOR)
     {
         // Boot: batch the tiny-static run into the shared staging buffer. Guarded on

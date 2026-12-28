@@ -63,11 +63,6 @@ void pcfx_cd_account(unsigned lba, unsigned nsect)
      * pcfx_wad_read — so map-pack reads (pcfx_mappack_read -> pcfx_cd_account) also
      * advance the level-load bar. */
     pcfx_boot_progress_tick();
-    /* A data read stops the drive's CD-DA engine, so tell the music manager the
-     * score needs restarting once the load settles (I_StartFrame pumps it).
-     * Same reasoning as the progress tick: here, not in pcfx_wad_read, so
-     * map-pack reads are counted too. */
-    eris_cdda_notify_cd_read();
 }
 
 /* ---- the drive at boot ----------------------------------------------------- */
@@ -125,6 +120,42 @@ void pcfx_cd_recover(void)
 {
     eris_cd_reset();
     cd_wait_ready();
+}
+
+/* The library empties DATA IN through this one (ld --wrap, see the Makefile) from loops of
+ * two million turns, each with a timeout of its own: a drive that went silent half way
+ * through a read kept it there for good (not back after 46 s in pcfxemu). So the wait is here, once: BSY without REQ for
+ * some four seconds, on top of the read's own timeout, is a hang. */
+static u8 s_bus_was_reset;
+
+void _real__eris_scsi_eat_data_in(void);
+void _wrap__eris_scsi_eat_data_in(void)
+{
+    unsigned n = 0x400000, bus;
+    do {
+        __asm__ volatile ("in.h 0x602[r0], %0" : "=r" (bus));
+        if ((bus & 0x60) != 0x40) {
+            _real__eris_scsi_eat_data_in();
+            return;
+        }
+    } while (--n);
+    eris_cd_reset();
+    s_bus_was_reset = 1;
+}
+
+/* After a read that failed: a drive that hangs keeps the bus, and every further command
+ * would run into its full timeout (a level load took 53 s to get over one hang). Only a
+ * reset ends it. Returns 1 if there was one: the read says nothing about its path then. */
+int pcfx_cd_unstick(void)
+{
+    eris_cd_bus_settle();
+    if (eris_scsi_get_phase() != SCSI_PHASE_BUS_FREE)
+        eris_cd_reset();
+    else if (!s_bus_was_reset)
+        return 0;
+    s_bus_was_reset = 0;
+    cd_wait_ready();
+    return 1;
 }
 
 void pcfx_cd_init(void)
@@ -231,7 +262,7 @@ void pcfx_cd_ram_force_pio(void)
     s_cd_ram_mode = CD_MODE_PIO;
 }
 
-int pcfx_cd_read_ram(unsigned lba, void *buf, unsigned bytes)
+static int cd_read_ram(unsigned lba, void *buf, unsigned bytes)
 {
     static int broken;                  /* transfers in a row that broke off */
     int mode = s_cd_ram_mode;
@@ -245,7 +276,7 @@ int pcfx_cd_read_ram(unsigned lba, void *buf, unsigned bytes)
     /* A drive that rereads a bad sector for seconds can also look like a transfer that
      * broke. So the first one only sends the caller to the other copy; the second in a
      * row condemns the path. */
-    if (pcfx_cd_media_error() || !broken++)
+    if (pcfx_cd_media_error() || pcfx_cd_unstick() || !broken++)
         return 0;
     while (mode < CD_MODE_PIO) {
         if (cd_ram_try(++mode, lba, buf, bytes)) {
@@ -257,6 +288,15 @@ int pcfx_cd_read_ram(unsigned lba, void *buf, unsigned bytes)
             break;
     }
     return 0;
+}
+
+/* One drive: the read takes it from the music, which goes on by itself afterwards. */
+int pcfx_cd_read_ram(unsigned lba, void *buf, unsigned bytes)
+{
+    eris_cdda_before_read();
+    int ok = cd_read_ram(lba, buf, bytes);
+    eris_cdda_notify_cd_read();
+    return ok;
 }
 
 int pcfx_wad_read(unsigned sector_off, void *buf, unsigned bytes)

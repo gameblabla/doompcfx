@@ -10,6 +10,7 @@
 
 #include <pcfx/filesys.h>
 
+#include "pcfx_time.h"
 #include "z_zone.h"
 #include "pcfx_save.h"
 #include "pcfx_low.h"
@@ -75,6 +76,47 @@ static void build_path(char *dst, unsigned cap, const char *name)
     fmt_path(dst, cap, fs_external, SAVE_DIR_NAME, name);
 }
 
+/* 1: the file reads back as these bytes. */
+static int reads_back(const char *p, const void *src, u32 len) {
+    unsigned char b[64];
+    u32 at, n, i;
+    int fd = filesys_open(p, FILESYS_OPEN_READ), ok = fd >= 0;
+    if (!ok) return 0;
+    for (at = 0; ok && at < len; at += n) {
+        n = len - at < sizeof b ? len - at : (u32)sizeof b;
+        ok = filesys_read(fd, b, n) == (int)n;
+        for (i = 0; ok && i < n; i++) ok = b[i] == ((const unsigned char *)src)[at + i];
+    }
+    filesys_close(fd);
+    return ok;
+}
+static int exists(const char *p) {
+    int fd = filesys_open(p, FILESYS_OPEN_READ);
+    if (fd >= 0) filesys_close(fd);
+    return fd >= 0;
+}
+/* The file from before there was a directory, to where it belongs now. The old one goes only when the new one reads back the same; else (no room)
+ * it stays in use, and nothing is left at the new path that would hide it. A broken file there is removed first: the BIOS goes astray writing
+ * over an empty one without a block. */
+static void move_old(const char *dir, const char *p, const char *oldp, const void *src, u32 len) {
+    int rc = filesys_mkdir(dir);
+    if (rc < 0 && rc != FILESYS_ERR_ALREADY_EXISTS) return;
+    filesys_remove(p);
+    if (filesys_save_file(p, src, len) >= 0 && reads_back(p, src, len)) filesys_remove(oldp);
+    else filesys_remove(p);
+}
+/* Writes the file; with no room for a new one, over the old one where that is still in use. */
+static int store_file(const char *dir, const char *p, const char *oldp, const void *src, u32 len) {
+    int rc = filesys_mkdir(dir);
+    if (rc >= 0 || rc == FILESYS_ERR_ALREADY_EXISTS) {
+        const int had = exists(p);
+        rc = filesys_save_file(p, src, len);
+        if (rc >= 0 || had) return rc;
+        filesys_remove(p);
+    }
+    return exists(oldp) ? filesys_save_file(oldp, src, len) : rc;
+}
+
 int PCFX_SaveInit(void)
 {
     if (!fs_heap)
@@ -88,6 +130,7 @@ int PCFX_SaveInit(void)
      * filesys_init before each access re-establishes that state so repeated
      * loads/saves keep working across level loads. */
     pcfx_low_valid = 0;
+    g_pcfx_watch = 0;           /* backup memory is slow; on again with the next frame */
     fs_init_rc = filesys_init(fs_heap, FS_HEAP_BYTES);
     fs_ready = (fs_init_rc >= 0);
 
@@ -128,11 +171,12 @@ int PCFX_SaveDeviceAvailable(int external)
     return fd == FILESYS_ERR_NOT_FOUND;
 }
 
+/* cap is the file's size: a shorter one is broken or of an older layout. */
 int PCFX_SaveLoad(const char *name, void *dst, unsigned cap)
 {
-    char path[40];
-    unsigned got = 0;
-    int rc;
+    char path[40], oldp[40], dir[40];
+    u32 got = 0, was = 0;
+    int rc, old;
 
     rc = PCFX_SaveInit();
     if (rc < 0)
@@ -141,22 +185,15 @@ int PCFX_SaveLoad(const char *name, void *dst, unsigned cap)
     build_path(path, sizeof path, name);
 
     rc = filesys_load_file(path, dst, cap, &got);
-    if (rc == FILESYS_ERR_NOT_FOUND || rc == FILESYS_ERR_PATH_UNAVAILABLE)
+    if (rc < 0 || got != cap)
     {
-        char oldp[40];
         build_old_path(oldp, sizeof oldp, name);
-        rc = filesys_load_file(oldp, dst, cap, &got);
-        if (rc >= 0 && got > 0)
+        old = filesys_load_file(oldp, dst, cap, &was);
+        if (old >= 0 && was == cap)
         {
-            char dir[40];
-            int mrc;
             build_dir(dir, sizeof dir, fs_external);
-            mrc = filesys_mkdir(dir);
-            if ((mrc >= 0 || mrc == FILESYS_ERR_ALREADY_EXISTS) &&
-                filesys_save_file(path, dst, got) >= 0)
-            {
-                filesys_remove(oldp);
-            }
+            move_old(dir, path, oldp, dst, cap);
+            return (int)cap;
         }
     }
     if (rc < 0)
@@ -167,8 +204,7 @@ int PCFX_SaveLoad(const char *name, void *dst, unsigned cap)
 
 int PCFX_SaveStore(const char *name, const void *src, unsigned len)
 {
-    char dir[40];
-    char path[40];
+    char path[40], oldp[40], dir[40];
     int rc;
 
     rc = PCFX_SaveInit();
@@ -176,13 +212,10 @@ int PCFX_SaveStore(const char *name, const void *src, unsigned len)
         return rc;
 
     build_dir(dir, sizeof dir, fs_external);
-    rc = filesys_mkdir(dir);
-    if (rc < 0 && rc != FILESYS_ERR_ALREADY_EXISTS)
-        return rc;
-
     build_path(path, sizeof path, name);
+    build_old_path(oldp, sizeof oldp, name);
 
-    return filesys_save_file(path, src, len);
+    return store_file(dir, path, oldp, src, len);
 }
 
 const char *PCFX_SaveStrerror(int rc)

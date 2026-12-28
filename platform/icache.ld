@@ -3,545 +3,552 @@
 *wi_stuff.o(.text._WI_updateStats)   /* fill 752 bytes */
 *libc.a:lib_a-strlen.o(.text)   /* fill 28 bytes */
 . = . + ((0 - (. & 1023)) & 1023);
-*pcfx_weapon.o(.text._pcfx_weapon_add)   /* .text._pcfx_weapon_add 290 bytes, 19578 fetches */
-*libgamefx.a:cd.o(.text._eris_cd_reset)   /* fill 4 bytes */
-. = . + ((296 - (. & 1023)) & 1023);
-*p_map.o(.text._P_AimLineAttack)   /* .text._P_AimLineAttack 196 bytes, 639 fetches */
+*m_menu.o(.text._M_Drawer)   /* .text._M_Drawer 494 bytes, 2380 fetches */
+*libgamefx.a:cdda.o(.text._eris_cdda_music_resume)   /* fill 10 bytes */
 . = . + ((504 - (. & 1023)) & 1023);
-*p_tick.o(.text._P_SetTarget)   /* .text._P_SetTarget 6 bytes, 218 fetches */
-. = . + ((518 - (. & 1023)) & 1023);
-*d_main.o(.text._D_DoomMain)   /* .text._D_DoomMain 2344 bytes, 7005 fetches */
-*libc.a:lib_a-nano-freer.o(.text)   /* fill 208 bytes */
-. = . + ((0 - (. & 1023)) & 1023);
-*m_menu.o(.text._M_Drawer)   /* .text._M_Drawer 494 bytes, 2352 fetches */
-*libgamefx.a:cd.o(.text._eris_cd_bus_settle)   /* fill 52 bytes */
-. = . + ((546 - (. & 1023)) & 1023);
-*p_maputl.o(.text._P_BlockLinesIterator)   /* .text._P_BlockLinesIterator 252 bytes, 67191 fetches */
-. = . + ((798 - (. & 1023)) & 1023);
-*p_map.o(.text._P_SlideMove)   /* .text._P_SlideMove 730 bytes, 968 fetches */
-*v_video.o(.text._V_DrawPatchFull)   /* fill 500 bytes */
-*libgamefx.a:cdda.o(.text._eris_cdda_notify_cd_read)   /* fill 20 bytes */
-. = . + ((0 - (. & 1023)) & 1023);
-*hu_stuff.o(.text._HU_Drawer)   /* .text._HU_Drawer 86 bytes, 1596 fetches */
-. = . + ((88 - (. & 1023)) & 1023);
-*p_enemy.o(.text._A_Look)   /* .text._A_Look 330 bytes, 17435 fetches */
-. = . + ((428 - (. & 1023)) & 1023);
-*pcfx_mem.o(.text._memset)   /* .text._memset 126 bytes, 33494 fetches */
-. = . + ((560 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._R_FlushRuns)   /* .text._R_FlushRuns 90 bytes, 34419 fetches */
+*p_tick.o(.text._P_SetTarget)   /* .text._P_SetTarget 6 bytes, 76 fetches */
+*libgamefx.a:cd.o(.text._eris_cd_reset)   /* fill 4 bytes */
+. = . + ((516 - (. & 1023)) & 1023);
+*pcfx_mem.o(.text._memset)   /* .text._memset 126 bytes, 40778 fetches */
 . = . + ((654 - (. & 1023)) & 1023);
-*p_spec.o(.text._T_Scroll)   /* .text._T_Scroll 38 bytes, 2321 fetches */
-. = . + ((694 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._R_DrawFuzzColumn)   /* .text._R_DrawFuzzColumn 122 bytes, 31497 fetches */
-. = . + ((816 - (. & 1023)) & 1023);
-*i_video.o(.text._I_StartTic)   /* .text._I_StartTic 4 bytes, 116 fetches */
-. = . + ((820 - (. & 1023)) & 1023);
-*i_video.o(.text._I_StartFrame)   /* .text._I_StartFrame 4 bytes, 84 fetches */
-. = . + ((828 - (. & 1023)) & 1023);
-*g_game.o(.text._G_BuildTiccmd)   /* .text._G_BuildTiccmd 176 bytes, 9358 fetches */
-. = . + ((1008 - (. & 1023)) & 1023);
-*r_hotpath.o(.text.unlikely._R_FrameBgProbe)   /* .text.unlikely._R_FrameBgProbe 248 bytes, 1105 fetches */
-*i_system_pcfx.o(.text._I_InitScreen_e32)   /* fill 778 bytes */
+*p_spec.o(.text._T_Scroll)   /* .text._T_Scroll 38 bytes, 2400 fetches */
+. = . + ((696 - (. & 1023)) & 1023);
+*r_hotpath.o(.text.unlikely._R_FrameBgMarkValue)   /* .text.unlikely._R_FrameBgMarkValue 92 bytes, 10125 fetches */
+. = . + ((794 - (. & 1023)) & 1023);
+*p_map.o(.text._PTR_ShootTraverse)   /* .text._PTR_ShootTraverse 754 bytes, 944 fetches */
+*libgamefx.a:filesys_asm.o(.text)   /* fill 492 bytes */
 . = . + ((0 - (. & 1023)) & 1023);
-*pcfx_text.o(.text._pcfx_text_stage)   /* .text._pcfx_text_stage 270 bytes, 1176 fetches */
-. = . + ((280 - (. & 1023)) & 1023);
-*i_system_pcfx.o(.text._I_SetTicBurst)   /* .text._I_SetTicBurst 18 bytes, 36972 fetches */
-. = . + ((304 - (. & 1023)) & 1023);
-*g_game.o(.text._G_Ticker)   /* .text._G_Ticker 310 bytes, 6381 fetches */
-. = . + ((620 - (. & 1023)) & 1023);
-*pcfx_texmap.o(.text._pcfx_draw_walls)   /* .text._pcfx_draw_walls 556 bytes, 9230431 fetches */
-*p_genlin.o(.text._EV_DoGenCeiling)   /* fill 838 bytes */
-*libgamefx.a:cd.o(.text._eris_cd_set_attempts)   /* fill 34 bytes */
+*pcfx_text.o(.text._pcfx_text_stage)   /* .text._pcfx_text_stage 270 bytes, 1801 fetches */
+. = . + ((274 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._R_FindSolidColumn)   /* .text._R_FindSolidColumn 196 bytes, 63747 fetches */
+. = . + ((470 - (. & 1023)) & 1023);
+*p_maputl.o(.text._P_PointOnDivlineSide)   /* .text._P_PointOnDivlineSide 106 bytes, 12524 fetches */
+. = . + ((586 - (. & 1023)) & 1023);
+*pcfx_timer_irq.o(.text._pcfx_timer_irq)   /* .text._pcfx_timer_irq 70 bytes, 55956 fetches */
+. = . + ((664 - (. & 1023)) & 1023);
+*st_lib.o(.text._STlib_updateNum)   /* .text._STlib_updateNum 288 bytes, 3665 fetches */
+. = . + ((954 - (. & 1023)) & 1023);
+*p_map.o(.text._P_TryMove)   /* .text._P_TryMove 586 bytes, 12799 fetches */
+*p_doors.o(.text._T_VerticalDoor)   /* fill 490 bytes */
+*f_wipe.o(.text._wipe_StartScreen)   /* fill 4 bytes */
 . = . + ((0 - (. & 1023)) & 1023);
-*i_video.o(.text._I_StartDisplay)   /* .text._I_StartDisplay 40 bytes, 936 fetches */
-. = . + ((40 - (. & 1023)) & 1023);
-*i_system_pcfx.o(.text._pcfx_palette_flush)   /* .text._pcfx_palette_flush 126 bytes, 4136 fetches */
-. = . + ((174 - (. & 1023)) & 1023);
-*p_mobj.o(.text._P_SpawnPuff)   /* .text._P_SpawnPuff 152 bytes, 159 fetches */
-. = . + ((328 - (. & 1023)) & 1023);
-*p_maputl.o(.text._P_AproxDistance)   /* .text._P_AproxDistance 32 bytes, 6643 fetches */
+*hu_stuff.o(.text._HU_Drawer)   /* .text._HU_Drawer 86 bytes, 1615 fetches */
+. = . + ((88 - (. & 1023)) & 1023);
+*p_enemy.o(.text._A_Look)   /* .text._A_Look 330 bytes, 17952 fetches */
+. = . + ((418 - (. & 1023)) & 1023);
+*pcfx_mem.o(.text._memcpy)   /* .text._memcpy 154 bytes, 55433 fetches */
+. = . + ((574 - (. & 1023)) & 1023);
+*pcfx_cdasset.o(.text._pcfx_cd_background_hide)   /* .text._pcfx_cd_background_hide 42 bytes, 1701 fetches */
+. = . + ((624 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._R_FrameBgMaskedReplay)   /* .text._R_FrameBgMaskedReplay 592 bytes, 9109 fetches */
+*p_genlin.o(.text._EV_DoGenStairs)   /* fill 804 bytes */
+*libc.a:lib_a-nano-msizer.o(.text)   /* fill 24 bytes */
+. = . + ((0 - (. & 1023)) & 1023);
+*i_video.o(.text._I_StartDisplay)   /* .text._I_StartDisplay 40 bytes, 935 fetches */
+. = . + ((48 - (. & 1023)) & 1023);
+*p_lights.o(.text._T_Glow)   /* .text._T_Glow 96 bytes, 5516 fetches */
+. = . + ((144 - (. & 1023)) & 1023);
+*st_lib.o(.text._STlib_updateMultIcon)   /* .text._STlib_updateMultIcon 80 bytes, 895 fetches */
+. = . + ((226 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._R_ScaleFromGlobalAngle)   /* .text._R_ScaleFromGlobalAngle 126 bytes, 53739 fetches */
 . = . + ((360 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._R_PCFCachedPage)   /* .text._R_PCFCachedPage 272 bytes, 43548 fetches */
+*p_pspr.o(.text._P_MovePsprites)   /* .text._P_MovePsprites 246 bytes, 7406 fetches */
+*libc.a:lib_a-strcpy.o(.text)   /* fill 24 bytes */
 . = . + ((632 - (. & 1023)) & 1023);
-*p_tick.o(.text._P_RemoveThing)   /* .text._P_RemoveThing 14 bytes, 48 fetches */
-. = . + ((648 - (. & 1023)) & 1023);
-*p_inter.o(.text._P_DamageMobj)   /* .text._P_DamageMobj 1318 bytes, 152 fetches */
-*libgamefx.a:cdda.o(.text._cdda_issue)   /* fill 82 bytes */
+*p_tick.o(.text._P_RemoveThing)   /* .text._P_RemoveThing 14 bytes, 8 fetches */
+*f_wipe.o(.text._wipe_EndScreen)   /* fill 4 bytes */
+*i_video.o(.text._I_UpdateNoBlit)   /* fill 2 bytes */
+. = . + ((666 - (. & 1023)) & 1023);
+*pcfx_support.o(.text._timer_tics)   /* .text._timer_tics 30 bytes, 18589 fetches */
+. = . + ((698 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._R_DrawVisSprite)   /* .text._R_DrawVisSprite 254 bytes, 69891 fetches */
+*f_wipe.o(.text._wipe_ScreenWipe)   /* fill 4 bytes */
+. = . + ((968 - (. & 1023)) & 1023);
+*p_mobj.o(.text._P_SpawnMobj)   /* .text._P_SpawnMobj 510 bytes, 10808 fetches */
+*r_hotpath.o(.text.unlikely._R_FrameBgSignature)   /* fill 552 bytes */
+*i_main.o(.text._boot_cd_retry_tick)   /* fill 4 bytes */
 . = . + ((0 - (. & 1023)) & 1023);
-*i_system_pcfx.o(.text._pcfx_im_end)   /* .text._pcfx_im_end 60 bytes, 511 fetches */
+*i_system_pcfx.o(.text._pcfx_im_end)   /* .text._pcfx_im_end 60 bytes, 510 fetches */
 . = . + ((60 - (. & 1023)) & 1023);
-*p_map.o(.text._PTR_AimTraverse)   /* .text._PTR_AimTraverse 502 bytes, 736 fetches */
+*p_map.o(.text._PTR_AimTraverse)   /* .text._PTR_AimTraverse 502 bytes, 737 fetches */
 . = . + ((568 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._R_ClipWallSegment)   /* .text._R_ClipWallSegment 3154 bytes, 431979 fetches */
-*libc.a:lib_a-wsetup.o(.text)   /* fill 368 bytes */
+*r_hotpath.o(.text.hot._R_SegColumnsDouble)   /* .text.hot._R_SegColumnsDouble 1240 bytes, 708337 fetches */
+*g_game.o(.text._G_ReadDemoTiccmd)   /* fill 228 bytes */
 . = . + ((0 - (. & 1023)) & 1023);
-*hu_lib.o(.text._HUlib_eraseTextLine)   /* .text._HUlib_eraseTextLine 16 bytes, 507 fetches */
+*hu_lib.o(.text._HUlib_eraseTextLine)   /* .text._HUlib_eraseTextLine 16 bytes, 510 fetches */
 . = . + ((16 - (. & 1023)) & 1023);
 *r_main.o(.text._R_SetupFrame)   /* .text._R_SetupFrame 184 bytes, 3825 fetches */
 . = . + ((202 - (. & 1023)) & 1023);
-*p_mobj.o(.text._P_MobjIsPlayer)   /* .text._P_MobjIsPlayer 24 bytes, 2072 fetches */
-. = . + ((238 - (. & 1023)) & 1023);
-*p_pspr.o(.text._P_GunShot)   /* .text._P_GunShot 150 bytes, 80 fetches */
-. = . + ((388 - (. & 1023)) & 1023);
-*d_client.o(.text._D_BuildNewTiccmds)   /* .text._D_BuildNewTiccmds 124 bytes, 124982 fetches */
-*libc.a:lib_a-nano-callocr.o(.text)   /* fill 60 bytes */
-. = . + ((574 - (. & 1023)) & 1023);
-*pcfx_cdasset.o(.text._pcfx_cd_background_hide)   /* .text._pcfx_cd_background_hide 42 bytes, 1700 fetches */
-. = . + ((624 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._R_FrameBgMaskedReplay)   /* .text._R_FrameBgMaskedReplay 574 bytes, 7659 fetches */
-*p_genlin.o(.text._EV_DoGenStairs)   /* fill 804 bytes */
-*libgamefx.a:filesys.o(.text._filesys_init)   /* fill 40 bytes */
+*p_mobj.o(.text._P_MobjIsPlayer)   /* .text._P_MobjIsPlayer 24 bytes, 3067 fetches */
+. = . + ((232 - (. & 1023)) & 1023);
+*st_lib.o(.text._HUD_DrawPatch)   /* .text._HUD_DrawPatch 308 bytes, 101825 fetches */
+. = . + ((546 - (. & 1023)) & 1023);
+*p_maputl.o(.text._P_BlockLinesIterator)   /* .text._P_BlockLinesIterator 252 bytes, 80040 fetches */
+. = . + ((798 - (. & 1023)) & 1023);
+*p_map.o(.text._P_SlideMove)   /* .text._P_SlideMove 730 bytes, 3264 fetches */
+*libgamefx.a:cd.o(.text._eris_cd_read)   /* fill 488 bytes */
+*libc.a:lib_a-calloc.o(.text)   /* fill 32 bytes */
 . = . + ((0 - (. & 1023)) & 1023);
-*i_sound_pcfx.o(.text._I_StopSound)   /* .text._I_StopSound 230 bytes, 496 fetches */
-*i_video.o(.text._I_UpdateNoBlit)   /* fill 2 bytes */
+*p_map.o(.text._untouched)   /* .text._untouched 118 bytes, 473 fetches */
+. = . + ((118 - (. & 1023)) & 1023);
+*pcfx_support.o(.text._pcfx_watch_kick)   /* .text._pcfx_watch_kick 30 bytes, 680 fetches */
+. = . + ((150 - (. & 1023)) & 1023);
+*p_pspr.o(.text._A_FireShotgun)   /* .text._A_FireShotgun 120 bytes, 64 fetches */
+. = . + ((282 - (. & 1023)) & 1023);
+*pcfx_text.o(.text._pcfx_text_flush)   /* .text._pcfx_text_flush 152 bytes, 1833 fetches */
+. = . + ((446 - (. & 1023)) & 1023);
+*p_user.o(.text._P_PlayerThink)   /* .text._P_PlayerThink 1114 bytes, 12562 fetches */
+*p_spec.o(.text._P_SpawnSpecials)   /* fill 470 bytes */
+*i_video.o(.text._I_PrepareLevelLoad)   /* fill 4 bytes */
+. = . + ((0 - (. & 1023)) & 1023);
+*p_pspr.o(.text._P_GunShot)   /* .text._P_GunShot 150 bytes, 312 fetches */
+. = . + ((152 - (. & 1023)) & 1023);
+*i_system_pcfx.o(.text._pcfx_present_flush)   /* .text._pcfx_present_flush 146 bytes, 4339 fetches */
+. = . + ((304 - (. & 1023)) & 1023);
+*g_game.o(.text._G_Ticker)   /* .text._G_Ticker 310 bytes, 6493 fetches */
+*i_video.o(.text._I_PreallocStatics)   /* fill 4 bytes */
+*m_menu.o(.text._M_DrawMainMenu)   /* fill 2 bytes */
+. = . + ((634 - (. & 1023)) & 1023);
+*p_enemy.o(.text._P_LookForTargets)   /* .text._P_LookForTargets 6 bytes, 4 fetches */
+*libgamefx.a:cdda.o(.text._eris_cdda_music_set_volume)   /* fill 24 bytes */
+. = . + ((668 - (. & 1023)) & 1023);
+*pcfx_texmap.o(.text._pcfx_draw_spans)   /* .text._pcfx_draw_spans 442 bytes, 6983361 fetches */
+*r_things.o(.text._R_InitSprites)   /* fill 922 bytes */
+. = . + ((0 - (. & 1023)) & 1023);
+*i_sound_pcfx.o(.text._I_StopSound)   /* .text._I_StopSound 230 bytes, 266 fetches */
+*r_plane.o(.text._R_InitPlanes)   /* fill 2 bytes */
 . = . + ((246 - (. & 1023)) & 1023);
-*p_pspr.o(.text._P_FireWeapon)   /* .text._P_FireWeapon 266 bytes, 84 fetches */
-*libgamefx.a:cd.o(.text._eris_cd_get_diag)   /* fill 66 bytes */
-. = . + ((578 - (. & 1023)) & 1023);
-*pcfx_timer_irq.o(.text._pcfx_timer_irq)   /* .text._pcfx_timer_irq 76 bytes, 61054 fetches */
-. = . + ((656 - (. & 1023)) & 1023);
-*r_hotpath.o(.text.hot._R_SegColumnsDouble)   /* .text.hot._R_SegColumnsDouble 1240 bytes, 1050536 fetches */
-*libgamefx.a:filesys.o(.text._filesys_save_file)   /* fill 146 bytes */
+*p_pspr.o(.text._P_FireWeapon)   /* .text._P_FireWeapon 266 bytes, 114 fetches */
+*v_video.o(.text._V_SetPalette)   /* fill 4 bytes */
+. = . + ((528 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._R_FlushRuns)   /* .text._R_FlushRuns 90 bytes, 35487 fetches */
+*libgamefx.a:cdda.o(.text._drain)   /* fill 52 bytes */
+. = . + ((672 - (. & 1023)) & 1023);
+*pcfx_text.o(.text._pcfx_text_hud_place)   /* .text._pcfx_text_hud_place 182 bytes, 850 fetches */
+. = . + ((864 - (. & 1023)) & 1023);
+*i_video.o(.text._I_EndDisplay)   /* .text._I_EndDisplay 2 bytes, 85 fetches */
+. = . + ((868 - (. & 1023)) & 1023);
+*i_video.o(.text._I_FinishUpdate)   /* .text._I_FinishUpdate 80 bytes, 1530 fetches */
+*i_video.o(.text._I_FadePalette)   /* fill 8 bytes */
+. = . + ((968 - (. & 1023)) & 1023);
+*p_maputl.o(.text._P_LineOpening)   /* .text._P_LineOpening 146 bytes, 6503 fetches */
+*p_spec.o(.text._P_ShootSpecialLine)   /* fill 920 bytes */
 . = . + ((0 - (. & 1023)) & 1023);
 *i_video.o(.text._I_SetRainbowActive)   /* .text._I_SetRainbowActive 8 bytes, 170 fetches */
 . = . + ((8 - (. & 1023)) & 1023);
-*p_maputl.o(.text._P_BoxOnLineSide)   /* .text._P_BoxOnLineSide 206 bytes, 2749 fetches */
-. = . + ((216 - (. & 1023)) & 1023);
-*p_pspr.o(.text._P_BulletSlope)   /* .text._P_BulletSlope 234 bytes, 192 fetches */
-. = . + ((458 - (. & 1023)) & 1023);
-*hu_stuff.o(.text._HU_Erase)   /* .text._HU_Erase 52 bytes, 1191 fetches */
-*libgamefx.a:cdda.o(.text._eris_cdda_music_stop)   /* fill 64 bytes */
-. = . + ((578 - (. & 1023)) & 1023);
-*i_system_pcfx.o(.text._pal_all_get)   /* .text._pal_all_get 118 bytes, 18 fetches */
-. = . + ((696 - (. & 1023)) & 1023);
-*r_hotpath.o(.text.unlikely._R_FrameBgMarkValue)   /* .text.unlikely._R_FrameBgMarkValue 92 bytes, 9216 fetches */
-. = . + ((788 - (. & 1023)) & 1023);
-*p_enemy.o(.text._P_SmartMove)   /* .text._P_SmartMove 702 bytes, 5371 fetches */
-*libgamefx.a:cd.o(.text._eris_cd_read_kram_pio)   /* fill 554 bytes */
-. = . + ((0 - (. & 1023)) & 1023);
-*p_map.o(.text._untouched)   /* .text._untouched 118 bytes, 162 fetches */
-. = . + ((124 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._R_RenderMaskedSegRange)   /* .text._R_RenderMaskedSegRange 1352 bytes, 23304 fetches */
-*p_spec.o(.text._P_CanUnlockGenDoor)   /* fill 558 bytes */
-. = . + ((0 - (. & 1023)) & 1023);
-*st_lib.o(.text._ST_refreshBackground)   /* .text._ST_refreshBackground 50 bytes, 84 fetches */
-. = . + ((50 - (. & 1023)) & 1023);
-*w_wad.o(.text._W_CacheLumpNum)   /* .text._W_CacheLumpNum 754 bytes, 43611 fetches */
-. = . + ((806 - (. & 1023)) & 1023);
-*p_maputl.o(.text._P_PathTraverse)   /* .text._P_PathTraverse 752 bytes, 13769 fetches */
-*p_spec.o(.text._P_SpawnSpecials)   /* fill 470 bytes */
-*libgamefx.a:cdda.o(.text._eris_cdda_music_resume)   /* fill 18 bytes */
-. = . + ((0 - (. & 1023)) & 1023);
-*p_pspr.o(.text._A_FireSomething)   /* .text._A_FireSomething 176 bytes, 82 fetches */
-. = . + ((182 - (. & 1023)) & 1023);
-*p_enemy.o(.text._P_LookForPlayers)   /* .text._P_LookForPlayers 280 bytes, 36750 fetches */
-. = . + ((462 - (. & 1023)) & 1023);
-*p_maputl.o(.text._P_PointOnDivlineSide)   /* .text._P_PointOnDivlineSide 106 bytes, 10926 fetches */
-*libgamefx.a:cdda.o(.text._eris_cdda_music_pause)   /* fill 86 bytes */
-. = . + ((656 - (. & 1023)) & 1023);
-*libc.a:lib_a-qsort.o(.text)   /* .text 1852 bytes, 16087 fetches */
-*r_hotpath.o(.text.unlikely._R_FrameBgSignature)   /* fill 552 bytes */
-. = . + ((0 - (. & 1023)) & 1023);
-*i_video.o(.text._I_UploadNewPalette)   /* .text._I_UploadNewPalette 100 bytes, 34 fetches */
-. = . + ((104 - (. & 1023)) & 1023);
-*st_lib.o(.text._STlib_updatePercent)   /* .text._STlib_updatePercent 4 bytes, 12 fetches */
-*f_wipe.o(.text._wipe_StartScreen)   /* fill 4 bytes */
-. = . + ((124 - (. & 1023)) & 1023);
-*i_system_pcfx.o(.text._pcfx_present_poll)   /* .text._pcfx_present_poll 152 bytes, 2597 fetches */
-. = . + ((282 - (. & 1023)) & 1023);
-*pcfx_text.o(.text._pcfx_text_flush)   /* .text._pcfx_text_flush 198 bytes, 436 fetches */
-. = . + ((482 - (. & 1023)) & 1023);
-*p_pspr.o(.text._A_WeaponReady)   /* .text._A_WeaponReady 416 bytes, 2307 fetches */
-. = . + ((898 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._R_PointOnSide)   /* .text._R_PointOnSide 104 bytes, 48977 fetches */
-. = . + ((1002 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._R_PointToAngle2)   /* .text._R_PointToAngle2 918 bytes, 149784 fetches */
-*libc.a:lib_a-printf.o(.text)   /* fill 128 bytes */
-. = . + ((0 - (. & 1023)) & 1023);
-*s_sound.o(.text._S_StartSound)   /* .text._S_StartSound 16 bytes, 28 fetches */
-. = . + ((18 - (. & 1023)) & 1023);
-*p_maputl.o(.text._P_InterceptVector2)   /* .text._P_InterceptVector2 110 bytes, 3669 fetches */
-. = . + ((128 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._P_DivlineSide)   /* .text._P_DivlineSide 108 bytes, 5333 fetches */
-. = . + ((248 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._R_MapPlane)   /* .text._R_MapPlane 220 bytes, 681830 fetches */
-. = . + ((470 - (. & 1023)) & 1023);
-*p_sight.o(.text._P_CheckSight)   /* .text._P_CheckSight 312 bytes, 1396 fetches */
-. = . + ((784 - (. & 1023)) & 1023);
-*r_hotpath.o(.text.unlikely._R_RenderPlayerView)   /* .text.unlikely._R_RenderPlayerView 3952 bytes, 738121 fetches */
-*libc.a:lib_a-snprintf.o(.text)   /* fill 376 bytes */
-. = . + ((0 - (. & 1023)) & 1023);
-*v_video.o(.text._V_SetPalette)   /* .text._V_SetPalette 4 bytes, 2 fetches */
-. = . + ((8 - (. & 1023)) & 1023);
-*z_bmalloc.o(.text._Z_BMalloc)   /* .text._Z_BMalloc 170 bytes, 673 fetches */
-. = . + ((182 - (. & 1023)) & 1023);
-*p_pspr.o(.text._A_Light1)   /* .text._A_Light1 8 bytes, 6 fetches */
-. = . + ((202 - (. & 1023)) & 1023);
-*z_bmalloc.o(.text._Z_BFree)   /* .text._Z_BFree 142 bytes, 1519 fetches */
-. = . + ((344 - (. & 1023)) & 1023);
-*st_lib.o(.text._HUD_DrawPatch)   /* .text._HUD_DrawPatch 308 bytes, 121526 fetches */
-. = . + ((664 - (. & 1023)) & 1023);
-*pcfx_texmap.o(.text._pcfx_draw_spans)   /* .text._pcfx_draw_spans 414 bytes, 5887530 fetches */
-*r_things.o(.text._R_InitSprites)   /* fill 922 bytes */
-*libc.a:lib_a-memmove.o(.text)   /* fill 38 bytes */
-. = . + ((2 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._compare)   /* .text._compare 20 bytes, 5653 fetches */
-. = . + ((24 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._R_MakeSpans)   /* .text._R_MakeSpans 224 bytes, 476916 fetches */
-. = . + ((250 - (. & 1023)) & 1023);
-*p_mobj.o(.text._P_ZMovement)   /* .text._P_ZMovement 468 bytes, 3938 fetches */
-. = . + ((720 - (. & 1023)) & 1023);
-*libgamefx.a:contrlr.o(.text)   /* .text 124 bytes, 176504 fetches */
-. = . + ((844 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._R_RenderSegLoop)   /* .text._R_RenderSegLoop 486 bytes, 53719 fetches */
-*libgamefx.a:king.o(.text)   /* fill 692 bytes */
-*libc.a:lib_a-nano-msizer.o(.text)   /* fill 24 bytes */
-. = . + ((2 - (. & 1023)) & 1023);
-*i_sound_pcfx.o(.text._adpcm_reset_settle)   /* .text._adpcm_reset_settle 94 bytes, 3947 fetches */
-. = . + ((98 - (. & 1023)) & 1023);
-*hu_lib.o(.text._HUlib_drawSText)   /* .text._HUlib_drawSText 116 bytes, 1260 fetches */
+*p_maputl.o(.text._P_BoxOnLineSide)   /* .text._P_BoxOnLineSide 206 bytes, 3536 fetches */
 . = . + ((218 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._R_ScaleFromGlobalAngle)   /* .text._R_ScaleFromGlobalAngle 126 bytes, 48976 fetches */
-*f_wipe.o(.text._wipe_EndScreen)   /* fill 4 bytes */
-. = . + ((360 - (. & 1023)) & 1023);
-*p_pspr.o(.text._P_MovePsprites)   /* .text._P_MovePsprites 246 bytes, 6406 fetches */
-*libsim.a:sbrk.o(.text)   /* fill 48 bytes */
-. = . + ((664 - (. & 1023)) & 1023);
-*st_lib.o(.text._STlib_updateNum)   /* .text._STlib_updateNum 288 bytes, 4376 fetches */
-*f_wipe.o(.text._wipe_ScreenWipe)   /* fill 4 bytes */
-. = . + ((968 - (. & 1023)) & 1023);
-*p_maputl.o(.text._P_LineOpening)   /* .text._P_LineOpening 146 bytes, 11125 fetches */
-*p_spec.o(.text._P_ShootSpecialLine)   /* fill 920 bytes */
-*m_menu.o(.text._M_DrawMainMenu)   /* fill 2 bytes */
-. = . + ((2 - (. & 1023)) & 1023);
-*hu_lib.o(.text._HUlib_eraseSText)   /* .text._HUlib_eraseSText 78 bytes, 3044 fetches */
-. = . + ((88 - (. & 1023)) & 1023);
-*p_lights.o(.text._T_Glow)   /* .text._T_Glow 96 bytes, 5611 fetches */
-. = . + ((184 - (. & 1023)) & 1023);
-*p_enemy.o(.text._A_Pain)   /* .text._A_Pain 50 bytes, 14 fetches */
-*r_plane.o(.text._R_InitPlanes)   /* fill 2 bytes */
-. = . + ((250 - (. & 1023)) & 1023);
-*p_map.o(.text._P_MapEnd)   /* .text._P_MapEnd 14 bytes, 928 fetches */
-. = . + ((264 - (. & 1023)) & 1023);
-*p_pspr.o(.text._A_Light0)   /* .text._A_Light0 6 bytes, 4 fetches */
-*libgamefx.a:cd.o(.text._eris_cd_read_hudson)   /* fill 34 bytes */
-. = . + ((304 - (. & 1023)) & 1023);
-*p_map.o(.text._P_LineAttack)   /* .text._P_LineAttack 138 bytes, 180 fetches */
-. = . + ((446 - (. & 1023)) & 1023);
-*p_user.o(.text._P_PlayerThink)   /* .text._P_PlayerThink 1114 bytes, 13626 fetches */
-*am_map.o(.text._AM_Start)   /* fill 478 bytes */
-. = . + ((2 - (. & 1023)) & 1023);
-*i_sound_pcfx.o(.text._pcfx_cdda_pump)   /* .text._pcfx_cdda_pump 4 bytes, 168 fetches */
-. = . + ((10 - (. & 1023)) & 1023);
-*pcfx_weapon.o(.text._pcfx_weapon_end)   /* .text._pcfx_weapon_end 28 bytes, 664 fetches */
-. = . + ((48 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._R_DrawMaskedColumn)   /* .text._R_DrawMaskedColumn 802 bytes, 371358 fetches */
-. = . + ((864 - (. & 1023)) & 1023);
-*p_maputl.o(.text._P_SetThingPosition)   /* .text._P_SetThingPosition 234 bytes, 7489 fetches */
-*f_finale.o(.text._F_CastTicker)   /* fill 888 bytes */
-*libc.a:lib_a-strcmp.o(.text)   /* fill 60 bytes */
-. = . + ((2 - (. & 1023)) & 1023);
-*p_map.o(.text._P_HitSlideLine)   /* .text._P_HitSlideLine 278 bytes, 139 fetches */
-*libc.a:lib_a-strcpy.o(.text)   /* fill 24 bytes */
-. = . + ((306 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._I_GetTime)   /* .text._I_GetTime 4 bytes, 24517 fetches */
-. = . + ((312 - (. & 1023)) & 1023);
-*pcfx_weapon.o(.text._pcfx_weapon_lookup)   /* .text._pcfx_weapon_lookup 50 bytes, 4314 fetches */
-. = . + ((372 - (. & 1023)) & 1023);
-*lz4_depack.o(.text)   /* .text 1282 bytes, 334840 fetches */
-*g_game.o(.text._G_DoSaveGame)   /* fill 372 bytes */
-*libgamefx.a:cdda.o(.text._eris_cdda_music_set_volume)   /* fill 22 bytes */
-. = . + ((2 - (. & 1023)) & 1023);
-*i_system_pcfx.o(.text._I_SetPalletteIndexed_e32)   /* .text._I_SetPalletteIndexed_e32 1130 bytes, 113 fetches */
-*st_stuff.o(.text._ST_Init)   /* fill 862 bytes */
-*m_bbox.o(.text._M_AddToBox)   /* fill 54 bytes */
-. = . + ((14 - (. & 1023)) & 1023);
-*pcfx_weapon.o(.text._pcfx_weapon_begin)   /* .text._pcfx_weapon_begin 94 bytes, 6229 fetches */
-*i_video.o(.text._I_FadePalette)   /* fill 8 bytes */
-. = . + ((128 - (. & 1023)) & 1023);
-*p_maputl.o(.text._PIT_AddThingIntercepts)   /* .text._PIT_AddThingIntercepts 302 bytes, 3432 fetches */
-. = . + ((430 - (. & 1023)) & 1023);
-*p_tick.o(.text._P_Ticker)   /* .text._P_Ticker 120 bytes, 3133 fetches */
-*libc.a:lib_a-itoa.o(.text)   /* fill 108 bytes */
-. = . + ((666 - (. & 1023)) & 1023);
-*pcfx_support.o(.text._timer_tics)   /* .text._timer_tics 30 bytes, 98095 fetches */
-. = . + ((698 - (. & 1023)) & 1023);
-*i_system_pcfx.o(.text._pcfx_mouse_poll)   /* .text._pcfx_mouse_poll 118 bytes, 2201 fetches */
-*i_main.o(.text._boot_cd_retry_tick)   /* fill 4 bytes */
-. = . + ((832 - (. & 1023)) & 1023);
-*libc.a:lib_a-memchr.o(.text)   /* .text 56 bytes, 8610 fetches */
-. = . + ((888 - (. & 1023)) & 1023);
-*p_map.o(.text._P_AddSecnode)   /* .text._P_AddSecnode 140 bytes, 3509 fetches */
-*p_enemy.o(.text._A_VileStart)   /* fill 8 bytes */
-. = . + ((24 - (. & 1023)) & 1023);
-*i_video.o(.text._I_SetPalette)   /* .text._I_SetPalette 20 bytes, 10 fetches */
-. = . + ((48 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._R_DupPlane)   /* .text._R_DupPlane 260 bytes, 2205 fetches */
-. = . + ((308 - (. & 1023)) & 1023);
-*libgamefx.a:sound.o(.text)   /* .text 134 bytes, 158 fetches */
-*p_enemy.o(.text._A_XScream)   /* fill 8 bytes */
-. = . + ((464 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._P_MobjThinker)   /* .text._P_MobjThinker 212 bytes, 11838 fetches */
-. = . + ((676 - (. & 1023)) & 1023);
-*pcfx_text.o(.text._pcfx_text_hud_update)   /* .text._pcfx_text_hud_update 972 bytes, 178336 fetches */
-*p_genlin.o(.text._EV_DoGenCrusher)   /* fill 412 bytes */
-*st_lib.o(.text._STlib_init)   /* fill 2 bytes */
-. = . + ((26 - (. & 1023)) & 1023);
-*pcfx_text.o(.text._pcfx_text_begin)   /* .text._pcfx_text_begin 242 bytes, 1700 fetches */
-*g_game.o(.text._G_SecretExitLevel)   /* fill 40 bytes */
-. = . + ((320 - (. & 1023)) & 1023);
-*p_lights.o(.text._T_LightFlash)   /* .text._T_LightFlash 94 bytes, 5904 fetches */
-. = . + ((416 - (. & 1023)) & 1023);
-*st_lib.o(.text._HUD_BlitStrip)   /* .text._HUD_BlitStrip 90 bytes, 303 fetches */
-*m_menu.o(.text._M_DrawLoad)   /* fill 146 bytes */
-. = . + ((666 - (. & 1023)) & 1023);
-*p_enemy.o(.text._P_RecursiveSound)   /* .text._P_RecursiveSound 298 bytes, 22119 fetches */
-. = . + ((968 - (. & 1023)) & 1023);
-*p_mobj.o(.text._P_SpawnMobj)   /* .text._P_SpawnMobj 510 bytes, 4712 fetches */
-*z_zone.o(.text._Z_Malloc)   /* fill 584 bytes */
-*tables.o(.text._R_LoadTrigTables)   /* fill 2 bytes */
-. = . + ((30 - (. & 1023)) & 1023);
-*pcfx_weapon.o(.text._pcfx_weapon_present)   /* .text._pcfx_weapon_present 588 bytes, 44213 fetches */
-*hu_lib.o(.text._HUlib_initTextLine)   /* fill 40 bytes */
-. = . + ((672 - (. & 1023)) & 1023);
-*pcfx_text.o(.text._pcfx_text_hud_place)   /* .text._pcfx_text_hud_place 182 bytes, 830 fetches */
-. = . + ((864 - (. & 1023)) & 1023);
-*i_video.o(.text._I_EndDisplay)   /* .text._I_EndDisplay 2 bytes, 84 fetches */
-. = . + ((866 - (. & 1023)) & 1023);
-*libgamefx.a:cdda.o(.text._eris_cdda_music_pump)   /* .text._eris_cdda_music_pump 798 bytes, 5125 fetches */
-*wi_stuff.o(.text._WI_drawStats)   /* fill 400 bytes */
-*i_video.o(.text._I_PrepareLevelLoad)   /* fill 4 bytes */
-. = . + ((32 - (. & 1023)) & 1023);
-*p_mobj.o(.text._P_SpawnBlood)   /* .text._P_SpawnBlood 158 bytes, 40 fetches */
-*libgamefx.a:llvm_rt.o(.text)   /* fill 22 bytes */
-. = . + ((218 - (. & 1023)) & 1023);
-*p_map.o(.text._PIT_GetSectors)   /* .text._PIT_GetSectors 254 bytes, 13497 fetches */
+*p_map.o(.text._PIT_GetSectors)   /* .text._PIT_GetSectors 254 bytes, 14486 fetches */
 . = . + ((472 - (. & 1023)) & 1023);
-*r_draw.o(.text._R_SetDefaultDrawColumnVars)   /* .text._R_SetDefaultDrawColumnVars 42 bytes, 4061 fetches */
-*libgamefx.a:filesys.o(.text._filesys_load_file)   /* fill 176 bytes */
-. = . + ((704 - (. & 1023)) & 1023);
-*p_enemy.o(.text._P_DoNewChaseDir)   /* .text._P_DoNewChaseDir 518 bytes, 631 fetches */
-*p_genlin.o(.text._EV_DoGenFloor)   /* fill 802 bytes */
-*libc.a:lib_a-strupr.o(.text)   /* fill 68 bytes */
-. = . + ((48 - (. & 1023)) & 1023);
-*p_tick.o(.text._P_RemoveThingDelayed)   /* .text._P_RemoveThingDelayed 54 bytes, 156 fetches */
-*libgamefx.a:filesys.o(.text._filesys_mkdir)   /* fill 30 bytes */
-. = . + ((132 - (. & 1023)) & 1023);
-*p_maputl.o(.text._PIT_AddLineIntercepts)   /* .text._PIT_AddLineIntercepts 322 bytes, 16797 fetches */
-*libgamefx.a:cd.o(.text._eris_scsi_data_in_pseudo)   /* fill 252 bytes */
-. = . + ((706 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._R_DrawVisSprite)   /* .text._R_DrawVisSprite 254 bytes, 66915 fetches */
-*p_enemy.o(.text._A_Fall)   /* fill 14 bytes */
-. = . + ((986 - (. & 1023)) & 1023);
-*p_enemy.o(.text._A_Chase)   /* .text._A_Chase 1170 bytes, 4413 fetches */
-*p_telept.o(.text._EV_SilentLineTeleport)   /* fill 798 bytes */
-*p_map.o(.text._PTR_UseTraverse)   /* fill 154 bytes */
-. = . + ((50 - (. & 1023)) & 1023);
-*p_maputl.o(.text._P_UnsetThingPosition)   /* .text._P_UnsetThingPosition 86 bytes, 3028 fetches */
-. = . + ((140 - (. & 1023)) & 1023);
-*am_map.o(.text._AM_Ticker)   /* .text._AM_Ticker 412 bytes, 1511 fetches */
-*f_finale.o(.text._F_CastResponder)   /* fill 148 bytes */
+*r_draw.o(.text._R_SetDefaultDrawColumnVars)   /* .text._R_SetDefaultDrawColumnVars 42 bytes, 3798 fetches */
+*libgamefx.a:llvm_rt.o(.text)   /* fill 22 bytes */
+. = . + ((538 - (. & 1023)) & 1023);
+*p_enemy.o(.text._P_HitFriend)   /* .text._P_HitFriend 174 bytes, 28 fetches */
 . = . + ((712 - (. & 1023)) & 1023);
-*i_system_pcfx.o(.text._I_SetRainbowActive_e32)   /* .text._I_SetRainbowActive_e32 418 bytes, 1190 fetches */
-*m_menu.o(.text._M_Responder)   /* fill 792 bytes */
-*libc.a:lib_a-sprintf.o(.text)   /* fill 168 bytes */
-. = . + ((56 - (. & 1023)) & 1023);
-*p_map.o(.text._P_MapStart)   /* .text._P_MapStart 46 bytes, 2088 fetches */
-*libc.a:lib_a-calloc.o(.text)   /* fill 32 bytes */
-. = . + ((144 - (. & 1023)) & 1023);
-*st_lib.o(.text._STlib_updateMultIcon)   /* .text._STlib_updateMultIcon 80 bytes, 1074 fetches */
-. = . + ((224 - (. & 1023)) & 1023);
-*p_map.o(.text._PIT_CheckThing)   /* .text._PIT_CheckThing 550 bytes, 11693 fetches */
-. = . + ((778 - (. & 1023)) & 1023);
-*st_stuff.o(.text._ST_Ticker)   /* .text._ST_Ticker 1398 bytes, 11299 fetches */
-*libgamefx.a:cd.o(.text._cd_read_kram_c0)   /* fill 724 bytes */
-*libc.a:lib_a-vsnprintf.o(.text)   /* fill 224 bytes */
-. = . + ((58 - (. & 1023)) & 1023);
-*p_map.o(.text._PIT_CheckLine)   /* .text._PIT_CheckLine 452 bytes, 15184 fetches */
-*libc.a:lib_a-utoa.o(.text)   /* fill 200 bytes */
-. = . + ((722 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._R_FindPlane)   /* .text._R_FindPlane 278 bytes, 45492 fetches */
-. = . + ((1000 - (. & 1023)) & 1023);
-*i_system_pcfx.o(.text._I_FinishUpdate_e32)   /* .text._I_FinishUpdate_e32 594 bytes, 5210 fetches */
-*libgamefx.a:filesys_asm.o(.text)   /* fill 492 bytes */
-*p_enemy.o(.text._P_LookForTargets)   /* fill 6 bytes */
-. = . + ((58 - (. & 1023)) & 1023);
-*hu_stuff.o(.text._HU_Ticker)   /* .text._HU_Ticker 114 bytes, 1741 fetches */
-*w_wad.o(.text._W_PreloadStatics)   /* fill 2 bytes */
-. = . + ((186 - (. & 1023)) & 1023);
-*p_lights.o(.text._T_StrobeFlash)   /* .text._T_StrobeFlash 58 bytes, 1370 fetches */
-*i_video.o(.text._I_PreallocStatics)   /* fill 4 bytes */
-. = . + ((260 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._P_CrossBSPNode)   /* .text._P_CrossBSPNode 892 bytes, 11933 fetches */
-*libgamefx.a:tetsu.o(.text)   /* fill 722 bytes */
-*p_enemy.o(.text._A_VileAttack)   /* fill 218 bytes */
-. = . + ((58 - (. & 1023)) & 1023);
-*m_random.o(.text._M_Random)   /* .text._M_Random 36 bytes, 1160 fetches */
-*d_main.o(.text._D_DrawTitle2)   /* fill 52 bytes */
-. = . + ((160 - (. & 1023)) & 1023);
-*d_client.o(.text._TryRunTics)   /* .text._TryRunTics 274 bytes, 97935 fetches */
-*libc.a:lib_a-nano-mallocr.o(.text)   /* fill 284 bytes */
-. = . + ((722 - (. & 1023)) & 1023);
-*p_enemy.o(.text._A_SPosAttack)   /* .text._A_SPosAttack 204 bytes, 92 fetches */
-. = . + ((928 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._P_RunThinkers)   /* .text._P_RunThinkers 210 bytes, 408201 fetches */
-*r_hotpath.o(.text._R_LowTables)   /* fill 716 bytes */
-*pcfx_wad.o(.text._cd_wait_ready)   /* fill 238 bytes */
-. = . + ((58 - (. & 1023)) & 1023);
-*m_menu.o(.text._M_Ticker)   /* .text._M_Ticker 46 bytes, 902 fetches */
-*p_enemy.o(.text._A_SkelWhoosh)   /* fill 46 bytes */
-. = . + ((162 - (. & 1023)) & 1023);
-*p_tick.o(.text._P_AddThinker)   /* .text._P_AddThinker 46 bytes, 60 fetches */
-*p_enemy.o(.text._A_PainAttack)   /* fill 46 bytes */
-. = . + ((266 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._R_FindSolidColumn)   /* .text._R_FindSolidColumn 196 bytes, 49570 fetches */
-*libgamefx.a:cd.o(.text._eris_cd_read_dma)   /* fill 256 bytes */
-. = . + ((724 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._R_DrawMasked)   /* .text._R_DrawMasked 1700 bytes, 147054 fetches */
-*f_finale.o(.text._F_Drawer)   /* fill 670 bytes */
-*libgamefx.a:cd.o(.text._eris_cd_read_kram)   /* fill 32 bytes */
-. = . + ((58 - (. & 1023)) & 1023);
-*s_sound.o(.text._S_AdjustSoundParams)   /* .text._S_AdjustSoundParams 286 bytes, 270 fetches */
-*libgamefx.a:filesys.o(.text._filesys_strerror)   /* fill 32 bytes */
-. = . + ((376 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._R_PointInSubsector)   /* .text._R_PointInSubsector 162 bytes, 34356 fetches */
-*p_enemy.o(.text._P_HitFriend)   /* fill 174 bytes */
-. = . + ((726 - (. & 1023)) & 1023);
-*p_spec.o(.text._P_PlayerInSpecialSector)   /* .text._P_PlayerInSpecialSector 490 bytes, 288 fetches */
-*libc.a:lib_a-findfp.o(.text)   /* fill 668 bytes */
-*p_pspr.o(.text._P_BringUpWeapon)   /* fill 218 bytes */
-. = . + ((66 - (. & 1023)) & 1023);
-*i_system_pcfx.o(.text._I_ProcessKeyEvents)   /* .text._I_ProcessKeyEvents 318 bytes, 12876 fetches */
-. = . + ((384 - (. & 1023)) & 1023);
-*s_sound.o(.text._S_UpdateSounds)   /* .text._S_UpdateSounds 150 bytes, 7786 fetches */
-*pcfx_weapon.o(.text._pcfx_weapon_init)   /* fill 196 bytes */
-. = . + ((744 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._P_SetMobjState)   /* .text._P_SetMobjState 232 bytes, 104721 fetches */
-*p_pspr.o(.text._A_Light2)   /* fill 8 bytes */
-. = . + ((996 - (. & 1023)) & 1023);
-*i_system_pcfx.o(.text._pcfx_present_flush)   /* .text._pcfx_present_flush 138 bytes, 4427 fetches */
-*p_genlin.o(.text._EV_DoGenDoor)   /* fill 660 bytes */
-*libc.a:lib_a-wbuf.o(.text)   /* fill 312 bytes */
-. = . + ((66 - (. & 1023)) & 1023);
-*p_enemy.o(.text._A_FaceTarget)   /* .text._A_FaceTarget 116 bytes, 50 fetches */
-*libc.a:lib_a-nano-reallocr.o(.text)   /* fill 132 bytes */
-. = . + ((322 - (. & 1023)) & 1023);
-*p_user.o(.text._P_CalcHeight)   /* .text._P_CalcHeight 272 bytes, 6226 fetches */
-*pcfx_text.o(.text._pcfx_text_putc)   /* fill 150 bytes */
-. = . + ((760 - (. & 1023)) & 1023);
-*p_inter.o(.text._P_TouchSpecialThing)   /* .text._P_TouchSpecialThing 1626 bytes, 294 fetches */
-*libc.a:lib_a-fflush.o(.text)   /* fill 652 bytes */
-*libgamefx.a:cdda.o(.text._eris_cdda_stop)   /* fill 104 bytes */
-. = . + ((72 - (. & 1023)) & 1023);
-*p_map.o(.text._P_DelSeclist)   /* .text._P_DelSeclist 122 bytes, 410 fetches */
-*pcfx_boot.o(.text._pcfx_boot_progress_set_io)   /* fill 122 bytes */
-. = . + ((330 - (. & 1023)) & 1023);
-*pcfx_mem.o(.text._memcpy)   /* .text._memcpy 154 bytes, 50341 fetches */
-*libc.a:lib_a-stdio.o(.text)   /* fill 284 bytes */
-. = . + ((768 - (. & 1023)) & 1023);
-*i_system_pcfx.o(.text._I_GetBackBuffer)   /* .text._I_GetBackBuffer 10 bytes, 256 fetches */
-. = . + ((778 - (. & 1023)) & 1023);
-*p_pspr.o(.text._A_FirePistol)   /* .text._A_FirePistol 110 bytes, 60 fetches */
-. = . + ((890 - (. & 1023)) & 1023);
-*m_random.o(.text._P_Random)   /* .text._P_Random 36 bytes, 1350 fetches */
-. = . + ((930 - (. & 1023)) & 1023);
-*pcfx_timer_irq.o(.text._pcfx_rainbow_arm)   /* .text._pcfx_rainbow_arm 308 bytes, 28540 fetches */
-*f_finale.o(.text._F_StartFinale)   /* fill 650 bytes */
-*g_game.o(.text._G_PlayerReborn)   /* fill 216 bytes */
-*i_video.o(.text._I_PreInitGraphics)   /* fill 4 bytes */
-. = . + ((76 - (. & 1023)) & 1023);
-*i_system_pcfx.o(.text._pcfx_palette_stage_scene)   /* .text._pcfx_palette_stage_scene 254 bytes, 6693 fetches */
-. = . + ((330 - (. & 1023)) & 1023);
-*p_spec.o(.text._P_UpdateSpecials)   /* .text._P_UpdateSpecials 500 bytes, 22046 fetches */
-. = . + ((844 - (. & 1023)) & 1023);
-*p_map.o(.text._P_CreateSecNodeList)   /* .text._P_CreateSecNodeList 428 bytes, 12568 fetches */
-*p_doors.o(.text._EV_VerticalDoor)   /* fill 644 bytes */
-*p_spec.o(.text._P_CheckTag)   /* fill 210 bytes */
-. = . + ((90 - (. & 1023)) & 1023);
-*s_sound.o(.text._S_StopChannel)   /* .text._S_StopChannel 106 bytes, 528 fetches */
-*i_main.o(.text._main)   /* fill 130 bytes */
-. = . + ((338 - (. & 1023)) & 1023);
-*pcfx_weapon.o(.text._upload_plane)   /* .text._upload_plane 268 bytes, 450917 fetches */
-*w_wad.o(.text._decode_mem_into_cache)   /* fill 150 bytes */
-. = . + ((770 - (. & 1023)) & 1023);
-*p_mobj.o(.text._P_RemoveMobj)   /* .text._P_RemoveMobj 116 bytes, 408 fetches */
-. = . + ((886 - (. & 1023)) & 1023);
-*r_hotpath.o(.text.unlikely._R_FrameBgCapture)   /* .text.unlikely._R_FrameBgCapture 390 bytes, 1009 fetches */
-*p_plats.o(.text._EV_DoPlat)   /* fill 644 bytes */
-*libc.a:lib_a-fwalk.o(.text)   /* fill 292 bytes */
-. = . + ((164 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._R_ProjectSprite)   /* .text._R_ProjectSprite 1026 bytes, 98681 fetches */
-*p_doors.o(.text._EV_DoLockedDoor)   /* fill 204 bytes */
-. = . + ((386 - (. & 1023)) & 1023);
-*s_sound.o(.text._S_StopSound)   /* .text._S_StopSound 78 bytes, 653 fetches */
-*g_game.o(.text._G_DoLoadGame)   /* fill 308 bytes */
-. = . + ((784 - (. & 1023)) & 1023);
-*m_fixed.o(.text._FixedDiv)   /* .text._FixedDiv 260 bytes, 144739 fetches */
-*p_mobj.o(.text._P_SpawnMissile)   /* fill 338 bytes */
-*libgamefx.a:filesys.o(.text._filesys_remove)   /* fill 30 bytes */
-. = . + ((392 - (. & 1023)) & 1023);
-*r_hotpath.o(.text._R_DrawColumn)   /* .text._R_DrawColumn 136 bytes, 99231 fetches */
-*p_lights.o(.text._EV_LightTurnOnPartway)   /* fill 246 bytes */
-. = . + ((786 - (. & 1023)) & 1023);
-*p_maputl.o(.text._P_BlockThingsIterator)   /* .text._P_BlockThingsIterator 114 bytes, 13583 fetches */
-. = . + ((900 - (. & 1023)) & 1023);
-*p_mobj.o(.text._P_RespawnSpecials)   /* .text._P_RespawnSpecials 2 bytes, 116 fetches */
-. = . + ((904 - (. & 1023)) & 1023);
-*r_hotpath.o(.text.hot._R_SegColumnsSingle)   /* .text.hot._R_SegColumnsSingle 748 bytes, 1137571 fetches */
-*p_mobj.o(.text._P_SpawnMapThing)   /* fill 634 bytes */
-*p_doors.o(.text._P_SpawnDoorRaiseIn5Mins)   /* fill 148 bytes */
-. = . + ((402 - (. & 1023)) & 1023);
-*p_enemy.o(.text._P_CheckMeleeRange)   /* .text._P_CheckMeleeRange 132 bytes, 562 fetches */
-*p_spec.o(.text._P_FindShortestUpperAround)   /* fill 246 bytes */
-. = . + ((794 - (. & 1023)) & 1023);
-*p_map.o(.text._PTR_ShootTraverse)   /* .text._PTR_ShootTraverse 754 bytes, 593 fetches */
-*g_game.o(.text._G_DoPlayDemo)   /* fill 632 bytes */
-*libc.a:lib_a-makebuf.o(.text)   /* fill 264 bytes */
-. = . + ((410 - (. & 1023)) & 1023);
-*p_mobj.o(.text._P_XYMovement)   /* .text._P_XYMovement 760 bytes, 7753 fetches */
-*p_map.o(.text._Check_Sides)   /* fill 250 bytes */
-. = . + ((412 - (. & 1023)) & 1023);
-*p_enemy.o(.text._P_NoiseAlert)   /* .text._P_NoiseAlert 34 bytes, 9 fetches */
-*pcfx_boot.o(.text._tiny_putc)   /* fill 338 bytes */
-. = . + ((800 - (. & 1023)) & 1023);
-*p_maputl.o(.text._P_PointOnLineSide)   /* .text._P_PointOnLineSide 80 bytes, 2832 fetches */
-*m_cheat.o(.text._cheat_exit)   /* fill 4 bytes */
-. = . + ((898 - (. & 1023)) & 1023);
-*p_map.o(.text._P_CheckPosition)   /* .text._P_CheckPosition 502 bytes, 22278 fetches */
-*i_system_pcfx.o(.text._cd_kram_read)   /* fill 416 bytes */
-*p_enemy.o(.text._A_BrainDie)   /* fill 4 bytes */
-. = . + ((810 - (. & 1023)) & 1023);
-*p_enemy.o(.text._P_NewChaseDir)   /* .text._P_NewChaseDir 534 bytes, 400 fetches */
-*r_data.o(.text._R_InitData)   /* fill 518 bytes */
+*i_system_pcfx.o(.text._I_SetRainbowActive_e32)   /* .text._I_SetRainbowActive_e32 418 bytes, 1192 fetches */
+*f_finale.o(.text._F_CastTicker)   /* fill 888 bytes */
 *d_client.o(.text._D_InitNetGame)   /* fill 16 bytes */
-. = . + ((868 - (. & 1023)) & 1023);
-*i_video.o(.text._I_FinishUpdate)   /* .text._I_FinishUpdate 80 bytes, 1512 fetches */
-*am_map.o(.text._AM_Responder)   /* fill 614 bytes */
-*p_enemy.o(.text._PIT_VileCheck)   /* fill 334 bytes */
-*d_main.o(.text._D_AdvanceDemo)   /* fill 16 bytes */
-. = . + ((904 - (. & 1023)) & 1023);
-*pcfx_texmap.o(.text._pcfx_draw_posts)   /* .text._pcfx_draw_posts 350 bytes, 417314 fetches */
-*r_data.o(.text._R_LoadTexture)   /* fill 612 bytes */
-*m_cheat.o(.text._cheat_fps)   /* fill 48 bytes */
-. = . + ((904 - (. & 1023)) & 1023);
-*st_stuff.o(.text._ST_Drawer)   /* .text._ST_Drawer 636 bytes, 15298 fetches */
-*p_ceilng.o(.text._EV_DoCeiling)   /* fill 372 bytes */
-*g_game.o(.text._G_SaveGame)   /* fill 16 bytes */
-. = . + ((916 - (. & 1023)) & 1023);
-*p_map.o(.text._PTR_SlideTraverse)   /* .text._PTR_SlideTraverse 210 bytes, 494 fetches */
-*p_switch.o(.text._P_ChangeSwitchTexture)   /* fill 602 bytes */
-*p_enemy.o(.text._A_BrainScream)   /* fill 194 bytes */
-. = . + ((916 - (. & 1023)) & 1023);
-*p_pspr.o(.text._A_ReFire)   /* .text._A_ReFire 60 bytes, 36 fetches */
-*p_floor.o(.text._EV_BuildStairs)   /* fill 600 bytes */
-*p_telept.o(.text._EV_SilentTeleport)   /* fill 334 bytes */
-*g_game.o(.text._G_ExitLevel)   /* fill 20 bytes */
-. = . + ((920 - (. & 1023)) & 1023);
-*i_sound_pcfx.o(.text._I_StartSound)   /* .text._I_StartSound 566 bytes, 962 fetches */
-*libgamefx.a:cd.o(.text._eris_cd_read)   /* fill 468 bytes */
-. = . + ((932 - (. & 1023)) & 1023);
-*s_sound.o(.text._S_StartSoundAtVolume)   /* .text._S_StartSoundAtVolume 550 bytes, 878 fetches */
-*v_video.o(.text._V_DrawPatch)   /* fill 466 bytes */
+. = . + ((0 - (. & 1023)) & 1023);
+*st_lib.o(.text._ST_refreshBackground)   /* .text._ST_refreshBackground 50 bytes, 70 fetches */
+. = . + ((50 - (. & 1023)) & 1023);
+*w_wad.o(.text._W_CacheLumpNum)   /* .text._W_CacheLumpNum 312 bytes, 22014 fetches */
+. = . + ((364 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._R_PCFCachedPage)   /* .text._R_PCFCachedPage 272 bytes, 46727 fetches */
+*libc.a:lib_a-strupr.o(.text)   /* fill 68 bytes */
+. = . + ((704 - (. & 1023)) & 1023);
+*p_enemy.o(.text._P_DoNewChaseDir)   /* .text._P_DoNewChaseDir 518 bytes, 806 fetches */
+*p_genlin.o(.text._EV_DoGenFloor)   /* fill 802 bytes */
+*p_enemy.o(.text._A_VileStart)   /* fill 8 bytes */
+. = . + ((0 - (. & 1023)) & 1023);
+*s_sound.o(.text._S_StartSound)   /* .text._S_StartSound 16 bytes, 8 fetches */
+. = . + ((18 - (. & 1023)) & 1023);
+*p_maputl.o(.text._P_InterceptVector2)   /* .text._P_InterceptVector2 110 bytes, 5460 fetches */
+. = . + ((128 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._P_DivlineSide)   /* .text._P_DivlineSide 108 bytes, 7376 fetches */
+. = . + ((248 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._R_MapPlane)   /* .text._R_MapPlane 220 bytes, 806062 fetches */
+. = . + ((470 - (. & 1023)) & 1023);
+*p_sight.o(.text._P_CheckSight)   /* .text._P_CheckSight 312 bytes, 1636 fetches */
+. = . + ((784 - (. & 1023)) & 1023);
+*m_fixed.o(.text._FixedDiv)   /* .text._FixedDiv 260 bytes, 153752 fetches */
+*libc.a:lib_a-fvwrite.o(.text)   /* fill 1004 bytes */
+. = . + ((2 - (. & 1023)) & 1023);
+*pcfx_support.o(.text._pcfx_clock_check)   /* .text._pcfx_clock_check 156 bytes, 17501 fetches */
+. = . + ((162 - (. & 1023)) & 1023);
+*p_tick.o(.text._P_AddThinker)   /* .text._P_AddThinker 46 bytes, 96 fetches */
+. = . + ((208 - (. & 1023)) & 1023);
+*p_pspr.o(.text._A_FirePistol)   /* .text._A_FirePistol 110 bytes, 30 fetches */
+. = . + ((320 - (. & 1023)) & 1023);
+*p_lights.o(.text._T_LightFlash)   /* .text._T_LightFlash 94 bytes, 5817 fetches */
+. = . + ((416 - (. & 1023)) & 1023);
+*st_lib.o(.text._HUD_BlitStrip)   /* .text._HUD_BlitStrip 90 bytes, 250 fetches */
+*libgamefx.a:cdda.o(.text._eris_cdda_music_stop)   /* fill 44 bytes */
+. = . + ((552 - (. & 1023)) & 1023);
+*st_stuff.o(.text._ST_Drawer)   /* .text._ST_Drawer 636 bytes, 15638 fetches */
+*p_genlin.o(.text._EV_DoGenCeiling)   /* fill 838 bytes */
+*p_enemy.o(.text._A_OpenShotgun2)   /* fill 10 bytes */
+. = . + ((2 - (. & 1023)) & 1023);
+*p_maputl.o(.text._P_BlockThingsIterator)   /* .text._P_BlockThingsIterator 114 bytes, 16674 fetches */
+. = . + ((120 - (. & 1023)) & 1023);
+*libc.a:lib_a-memchr.o(.text)   /* .text 56 bytes, 14657 fetches */
+. = . + ((182 - (. & 1023)) & 1023);
+*p_enemy.o(.text._P_LookForPlayers)   /* .text._P_LookForPlayers 280 bytes, 37851 fetches */
+. = . + ((464 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._P_MobjThinker)   /* .text._P_MobjThinker 212 bytes, 11357 fetches */
+*libsim.a:sbrk.o(.text)   /* fill 48 bytes */
+. = . + ((726 - (. & 1023)) & 1023);
+*p_spec.o(.text._P_PlayerInSpecialSector)   /* .text._P_PlayerInSpecialSector 490 bytes, 528 fetches */
+*p_telept.o(.text._EV_SilentLineTeleport)   /* fill 798 bytes */
+*libgamefx.a:cd.o(.text._eris_cd_set_attempts)   /* fill 34 bytes */
+. = . + ((2 - (. & 1023)) & 1023);
+*hu_lib.o(.text._HUlib_eraseSText)   /* .text._HUlib_eraseSText 78 bytes, 3093 fetches */
+. = . + ((90 - (. & 1023)) & 1023);
+*s_sound.o(.text._S_StopChannel)   /* .text._S_StopChannel 106 bytes, 264 fetches */
+. = . + ((196 - (. & 1023)) & 1023);
+*p_pspr.o(.text._A_FireSomething)   /* .text._A_FireSomething 176 bytes, 82 fetches */
+. = . + ((372 - (. & 1023)) & 1023);
+*lz4_depack.o(.text)   /* .text 1282 bytes, 68618 fetches */
+*libc.a:lib_a-snprintf.o(.text)   /* fill 376 bytes */
+*i_video.o(.text._I_PreInitGraphics)   /* fill 4 bytes */
+*st_lib.o(.text._STlib_init)   /* fill 2 bytes */
+. = . + ((2 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._compare)   /* .text._compare 20 bytes, 2916 fetches */
+. = . + ((24 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._R_MakeSpans)   /* .text._R_MakeSpans 224 bytes, 498058 fetches */
+. = . + ((250 - (. & 1023)) & 1023);
+*p_mobj.o(.text._P_ZMovement)   /* .text._P_ZMovement 468 bytes, 3156 fetches */
+. = . + ((728 - (. & 1023)) & 1023);
+*r_hotpath.o(.text.unlikely._R_RenderPlayerView)   /* .text.unlikely._R_RenderPlayerView 4018 bytes, 825052 fetches */
+*libc.a:lib_a-wsetup.o(.text)   /* fill 368 bytes */
+. = . + ((2 - (. & 1023)) & 1023);
+*i_sound_pcfx.o(.text._pcfx_cdda_pump)   /* .text._pcfx_cdda_pump 56 bytes, 1275 fetches */
+. = . + ((58 - (. & 1023)) & 1023);
+*p_map.o(.text._PIT_CheckLine)   /* .text._PIT_CheckLine 452 bytes, 17709 fetches */
+*libgamefx.a:filesys.o(.text._filesys_init)   /* fill 40 bytes */
+. = . + ((560 - (. & 1023)) & 1023);
+*i_system_pcfx.o(.text._I_SetTicBurst)   /* .text._I_SetTicBurst 18 bytes, 7166 fetches */
+*p_enemy.o(.text._A_XScream)   /* fill 8 bytes */
+. = . + ((600 - (. & 1023)) & 1023);
+*pcfx_texmap.o(.text._pcfx_draw_walls)   /* .text._pcfx_draw_walls 584 bytes, 8939920 fetches */
+*m_menu.o(.text._M_Responder)   /* fill 792 bytes */
+*libgamefx.a:cd.o(.text._eris_cd_bus_settle)   /* fill 72 bytes */
+. = . + ((2 - (. & 1023)) & 1023);
+*i_sound_pcfx.o(.text._adpcm_reset_settle)   /* .text._adpcm_reset_settle 94 bytes, 1178 fetches */
+. = . + ((98 - (. & 1023)) & 1023);
+*hu_lib.o(.text._HUlib_drawSText)   /* .text._HUlib_drawSText 116 bytes, 1355 fetches */
+*libgamefx.a:cd.o(.text._eris_cd_read_hudson)   /* fill 34 bytes */
+. = . + ((250 - (. & 1023)) & 1023);
+*p_map.o(.text._P_MapEnd)   /* .text._P_MapEnd 14 bytes, 945 fetches */
+. = . + ((264 - (. & 1023)) & 1023);
+*p_pspr.o(.text._A_Light0)   /* .text._A_Light0 6 bytes, 6 fetches */
+*p_enemy.o(.text._A_Explode)   /* fill 12 bytes */
+. = . + ((296 - (. & 1023)) & 1023);
+*p_map.o(.text._P_AimLineAttack)   /* .text._P_AimLineAttack 196 bytes, 589 fetches */
+*libgamefx.a:cdda.o(.text._rest)   /* fill 76 bytes */
+. = . + ((568 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._R_ClipWallSegment)   /* .text._R_ClipWallSegment 3154 bytes, 472386 fetches */
+*p_plats.o(.text._T_PlatRaise)   /* fill 362 bytes */
+. = . + ((2 - (. & 1023)) & 1023);
+*p_map.o(.text._P_HitSlideLine)   /* .text._P_HitSlideLine 278 bytes, 437 fetches */
+*p_enemy.o(.text._A_Die)   /* fill 12 bytes */
+. = . + ((304 - (. & 1023)) & 1023);
+*p_map.o(.text._P_LineAttack)   /* .text._P_LineAttack 138 bytes, 288 fetches */
+. = . + ((454 - (. & 1023)) & 1023);
+*libgamefx.a:cdda.o(.text._answered)   /* .text._answered 568 bytes, 81 fetches */
+. = . + ((1022 - (. & 1023)) & 1023);
+*libgamefx.a:cdda.o(.text._length)   /* .text._length 90 bytes, 1955 fetches */
+*st_stuff.o(.text._ST_Init)   /* fill 862 bytes */
+*libc.a:lib_a-sbrkr.o(.text)   /* fill 80 bytes */
+. = . + ((8 - (. & 1023)) & 1023);
+*z_bmalloc.o(.text._Z_BMalloc)   /* .text._Z_BMalloc 170 bytes, 969 fetches */
+. = . + ((186 - (. & 1023)) & 1023);
+*p_lights.o(.text._T_StrobeFlash)   /* .text._T_StrobeFlash 58 bytes, 1465 fetches */
+*m_cheat.o(.text._cheat_exit)   /* fill 4 bytes */
+. = . + ((260 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._P_CrossBSPNode)   /* .text._P_CrossBSPNode 892 bytes, 17135 fetches */
+*i_system_pcfx.o(.text._I_InitScreen_e32)   /* fill 788 bytes */
+*libc.a:lib_a-itoa.o(.text)   /* fill 108 bytes */
+. = . + ((10 - (. & 1023)) & 1023);
+*pcfx_weapon.o(.text._pcfx_weapon_begin)   /* .text._pcfx_weapon_begin 94 bytes, 5250 fetches */
+. = . + ((104 - (. & 1023)) & 1023);
+*st_lib.o(.text._STlib_updatePercent)   /* .text._STlib_updatePercent 4 bytes, 10 fetches */
+*p_enemy.o(.text._A_BrainDie)   /* fill 4 bytes */
+. = . + ((124 - (. & 1023)) & 1023);
+*i_system_pcfx.o(.text._pcfx_present_poll)   /* .text._pcfx_present_poll 152 bytes, 2376 fetches */
+*libgamefx.a:filesys.o(.text._filesys_mkdir)   /* fill 30 bytes */
+. = . + ((306 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._I_GetTime)   /* .text._I_GetTime 4 bytes, 4646 fetches */
+. = . + ((312 - (. & 1023)) & 1023);
+*pcfx_weapon.o(.text._pcfx_weapon_lookup)   /* .text._pcfx_weapon_lookup 50 bytes, 4311 fetches */
+. = . + ((376 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._R_DrawColumn)   /* .text._R_DrawColumn 136 bytes, 82785 fetches */
+*libc.a:lib_a-nano-freer.o(.text)   /* fill 208 bytes */
+. = . + ((730 - (. & 1023)) & 1023);
+*i_system_pcfx.o(.text._pcfx_mouse_poll)   /* .text._pcfx_mouse_poll 166 bytes, 98925 fetches */
+. = . + ((898 - (. & 1023)) & 1023);
+*p_map.o(.text._P_CheckPosition)   /* .text._P_CheckPosition 502 bytes, 26792 fetches */
+*libc.a:lib_a-fflush.o(.text)   /* fill 652 bytes */
+. = . + ((10 - (. & 1023)) & 1023);
+*pcfx_weapon.o(.text._pcfx_weapon_end)   /* .text._pcfx_weapon_end 28 bytes, 680 fetches */
+. = . + ((48 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._R_DupPlane)   /* .text._R_DupPlane 260 bytes, 2795 fetches */
+. = . + ((308 - (. & 1023)) & 1023);
+*libgamefx.a:sound.o(.text)   /* .text 134 bytes, 52 fetches */
+*tables.o(.text._R_LoadTrigTables)   /* fill 2 bytes */
+. = . + ((458 - (. & 1023)) & 1023);
+*hu_stuff.o(.text._HU_Erase)   /* .text._HU_Erase 52 bytes, 1190 fetches */
+*libc.a:lib_a-vsnprintf.o(.text)   /* fill 224 bytes */
+. = . + ((738 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._R_FindPlane)   /* .text._R_FindPlane 278 bytes, 55814 fetches */
+*p_enemy.o(.text._A_LoadShotgun2)   /* fill 10 bytes */
+. = . + ((14 - (. & 1023)) & 1023);
+*p_pspr.o(.text._A_Light1)   /* .text._A_Light1 8 bytes, 6 fetches */
+. = . + ((26 - (. & 1023)) & 1023);
+*pcfx_text.o(.text._pcfx_text_begin)   /* .text._pcfx_text_begin 242 bytes, 2696 fetches */
+*p_mobj.o(.text._P_MobjBrainlessThinker)   /* fill 42 bytes */
+. = . + ((322 - (. & 1023)) & 1023);
+*p_user.o(.text._P_CalcHeight)   /* .text._P_CalcHeight 272 bytes, 6126 fetches */
+*libgamefx.a:filesys.o(.text._filesys_save_file)   /* fill 146 bytes */
+. = . + ((740 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._R_DrawMasked)   /* .text._R_DrawMasked 1700 bytes, 117851 fetches */
+*p_doors.o(.text._EV_VerticalDoor)   /* fill 644 bytes */
 *st_stuff.o(.text._ST_Responder)   /* fill 4 bytes */
-. = . + ((946 - (. & 1023)) & 1023);
-*p_map.o(.text._P_TryMove)   /* .text._P_TryMove 586 bytes, 11470 fetches */
+*w_wad.o(.text._W_PreloadStatics)   /* fill 2 bytes */
+. = . + ((30 - (. & 1023)) & 1023);
+*pcfx_weapon.o(.text._pcfx_weapon_present)   /* .text._pcfx_weapon_present 588 bytes, 36564 fetches */
+*libc.a:lib_a-nano-reallocr.o(.text)   /* fill 132 bytes */
+. = . + ((752 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._P_SetMobjState)   /* .text._P_SetMobjState 232 bytes, 108019 fetches */
+. = . + ((986 - (. & 1023)) & 1023);
+*p_enemy.o(.text._A_Chase)   /* .text._A_Chase 1170 bytes, 4357 fetches */
+*libgamefx.a:cd.o(.text._cd_read_kram_c0)   /* fill 744 bytes */
+*libgamefx.a:cdda.o(.text._eris_cdda_music_play)   /* fill 200 bytes */
+. = . + ((32 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._R_DrawMaskedColumn)   /* .text._R_DrawMaskedColumn 814 bytes, 398346 fetches */
+. = . + ((846 - (. & 1023)) & 1023);
+*p_maputl.o(.text._P_PathTraverse)   /* .text._P_PathTraverse 752 bytes, 21468 fetches */
+*w_wad.o(.text._load_from_cd_into_cache)   /* fill 458 bytes */
+*p_enemy.o(.text._A_BrainAwake)   /* fill 10 bytes */
+. = . + ((34 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._R_PointToAngle2)   /* .text._R_PointToAngle2 918 bytes, 168481 fetches */
+*i_sound_pcfx.o(.text._pcfx_cdda_mute_for_dma)   /* fill 4 bytes */
+*i_sound_pcfx.o(.text._I_ResumeSong)   /* fill 4 bytes */
+. = . + ((972 - (. & 1023)) & 1023);
+*p_enemy.o(.text._P_SmartMove)   /* .text._P_SmartMove 702 bytes, 5692 fetches */
+*p_map.o(.text._P_TeleportMove)   /* fill 406 bytes */
+. = . + ((48 - (. & 1023)) & 1023);
+*p_tick.o(.text._P_RemoveThingDelayed)   /* .text._P_RemoveThingDelayed 54 bytes, 26 fetches */
+*pcfx_syscalls.o(.text._fstat)   /* fill 12 bytes */
+. = . + ((128 - (. & 1023)) & 1023);
+*p_maputl.o(.text._PIT_AddThingIntercepts)   /* .text._PIT_AddThingIntercepts 302 bytes, 5861 fetches */
+. = . + ((430 - (. & 1023)) & 1023);
+*p_tick.o(.text._P_Ticker)   /* .text._P_Ticker 120 bytes, 3186 fetches */
+*libc.a:lib_a-utoa.o(.text)   /* fill 200 bytes */
+. = . + ((760 - (. & 1023)) & 1023);
+*p_inter.o(.text._P_TouchSpecialThing)   /* .text._P_TouchSpecialThing 1626 bytes, 372 fetches */
+*libgamefx.a:tetsu.o(.text)   /* fill 722 bytes */
+. = . + ((50 - (. & 1023)) & 1023);
+*p_maputl.o(.text._P_UnsetThingPosition)   /* .text._P_UnsetThingPosition 86 bytes, 3026 fetches */
+. = . + ((140 - (. & 1023)) & 1023);
+*am_map.o(.text._AM_Ticker)   /* .text._AM_Ticker 412 bytes, 1536 fetches */
+*p_enemy.o(.text._A_SPosAttack)   /* fill 204 bytes */
+. = . + ((768 - (. & 1023)) & 1023);
+*i_system_pcfx.o(.text._I_GetBackBuffer)   /* .text._I_GetBackBuffer 10 bytes, 255 fetches */
+. = . + ((778 - (. & 1023)) & 1023);
+*st_stuff.o(.text._ST_Ticker)   /* .text._ST_Ticker 1398 bytes, 11408 fetches */
+*r_hotpath.o(.text._R_LowTables)   /* fill 716 bytes */
+*p_floor.o(.text._T_MoveElevator)   /* fill 224 bytes */
+. = . + ((56 - (. & 1023)) & 1023);
+*p_map.o(.text._P_MapStart)   /* .text._P_MapStart 14 bytes, 944 fetches */
+. = . + ((72 - (. & 1023)) & 1023);
+*p_map.o(.text._P_DelSeclist)   /* .text._P_DelSeclist 122 bytes, 63 fetches */
+. = . + ((202 - (. & 1023)) & 1023);
+*z_bmalloc.o(.text._Z_BFree)   /* .text._Z_BFree 142 bytes, 234 fetches */
+. = . + ((346 - (. & 1023)) & 1023);
+*pcfx_weapon.o(.text._upload_plane)   /* .text._upload_plane 268 bytes, 108141 fetches */
+*libgamefx.a:cdda.o(.text._get_ready)   /* fill 156 bytes */
+. = . + ((770 - (. & 1023)) & 1023);
+*p_mobj.o(.text._P_RemoveMobj)   /* .text._P_RemoveMobj 116 bytes, 68 fetches */
+. = . + ((886 - (. & 1023)) & 1023);
+*r_hotpath.o(.text.unlikely._R_FrameBgCapture)   /* .text.unlikely._R_FrameBgCapture 496 bytes, 2494 fetches */
+*libgamefx.a:king.o(.text)   /* fill 692 bytes */
+*libgamefx.a:filesys.o(.text._filesys_remove)   /* fill 30 bytes */
+. = . + ((58 - (. & 1023)) & 1023);
+*hu_stuff.o(.text._HU_Ticker)   /* .text._HU_Ticker 114 bytes, 1791 fetches */
+. = . + ((172 - (. & 1023)) & 1023);
+*d_client.o(.text._TryRunTics)   /* .text._TryRunTics 278 bytes, 23130 fetches */
+*p_enemy.o(.text._A_Fall)   /* fill 14 bytes */
+. = . + ((478 - (. & 1023)) & 1023);
+*hu_lib.o(.text._HUlib_drawTextLine)   /* .text._HUlib_drawTextLine 230 bytes, 2065 fetches */
+*libgamefx.a:cd.o(.text._eris_cd_get_diag)   /* fill 66 bytes */
+. = . + ((774 - (. & 1023)) & 1023);
+*libgamefx.a:cdda.o(.text._poll)   /* .text._poll 308 bytes, 997 fetches */
+. = . + ((58 - (. & 1023)) & 1023);
+*m_random.o(.text._M_Random)   /* .text._M_Random 36 bytes, 1180 fetches */
+*libc.a:lib_a-memmove.o(.text)   /* fill 38 bytes */
+. = . + ((132 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._R_RenderMaskedSegRange)   /* .text._R_RenderMaskedSegRange 1352 bytes, 36054 fetches */
+*p_floor.o(.text._EV_BuildStairs)   /* fill 600 bytes */
+*p_enemy.o(.text._A_BrainPain)   /* fill 10 bytes */
+. = . + ((58 - (. & 1023)) & 1023);
+*m_menu.o(.text._M_Ticker)   /* .text._M_Ticker 46 bytes, 912 fetches */
+*d_main.o(.text._D_AdvanceDemo)   /* fill 16 bytes */
+. = . + ((132 - (. & 1023)) & 1023);
+*p_maputl.o(.text._PIT_AddLineIntercepts)   /* .text._PIT_AddLineIntercepts 322 bytes, 27753 fetches */
+*p_tick.o(.text._P_RemoveThinker)   /* fill 14 bytes */
+. = . + ((482 - (. & 1023)) & 1023);
+*p_pspr.o(.text._A_WeaponReady)   /* .text._A_WeaponReady 416 bytes, 4769 fetches */
+. = . + ((900 - (. & 1023)) & 1023);
+*p_mobj.o(.text._P_RespawnSpecials)   /* .text._P_RespawnSpecials 2 bytes, 118 fetches */
+. = . + ((904 - (. & 1023)) & 1023);
+*r_hotpath.o(.text.hot._R_SegColumnsSingle)   /* .text.hot._R_SegColumnsSingle 748 bytes, 1244977 fetches */
+*i_system_pcfx.o(.text._cd_kram_read)   /* fill 448 bytes */
+. = . + ((64 - (. & 1023)) & 1023);
+*libgamefx.a:cdda.o(.text._byte_in)   /* .text._byte_in 182 bytes, 57626 fetches */
+*libgamefx.a:cdda.o(.text._quick)   /* fill 78 bytes */
+. = . + ((324 - (. & 1023)) & 1023);
+*pcfx_text.o(.text._pcfx_text_hud_update)   /* .text._pcfx_text_hud_update 972 bytes, 129521 fetches */
+*f_finale.o(.text._F_Drawer)   /* fill 670 bytes */
+*libgamefx.a:cd.o(.text._cd_kram_probes_missed)   /* fill 144 bytes */
+. = . + ((66 - (. & 1023)) & 1023);
+*p_enemy.o(.text._A_FaceTarget)   /* .text._A_FaceTarget 116 bytes, 75 fetches */
+*i_sound_pcfx.o(.text._I_StopSong)   /* fill 4 bytes */
+*pcfx_boot.o(.text._pcfx_boot_progress_end)   /* fill 4 bytes */
+. = . + ((204 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._R_ProjectSprite)   /* .text._R_ProjectSprite 1026 bytes, 93381 fetches */
+*libc.a:lib_a-findfp.o(.text)   /* fill 668 bytes */
+*libc.a:lib_a-fwalk.o(.text)   /* fill 292 bytes */
+. = . + ((146 - (. & 1023)) & 1023);
+*d_main.o(.text._D_DoomMain)   /* .text._D_DoomMain 2352 bytes, 7057 fetches */
+*f_finale.o(.text._F_StartFinale)   /* fill 666 bytes */
+*libc.a:lib_a-strncmp.o(.text)   /* fill 72 bytes */
+. = . + ((168 - (. & 1023)) & 1023);
+*libc.a:lib_a-qsort.o(.text)   /* .text 1852 bytes, 11138 fetches */
+*libgamefx.a:cdda.o(.text._toc_lba)   /* fill 190 bytes */
+. = . + ((174 - (. & 1023)) & 1023);
+*p_mobj.o(.text._P_SpawnPuff)   /* .text._P_SpawnPuff 152 bytes, 314 fetches */
+. = . + ((328 - (. & 1023)) & 1023);
+*libgamefx.a:cdda.o(.text._apply_volume)   /* .text._apply_volume 130 bytes, 2466 fetches */
+*p_pspr.o(.text._A_BFGsound)   /* fill 10 bytes */
+. = . + ((484 - (. & 1023)) & 1023);
+*p_pspr.o(.text._P_BulletSlope)   /* .text._P_BulletSlope 234 bytes, 192 fetches */
+*libc.a:lib_a-closer.o(.text)   /* fill 80 bytes */
+. = . + ((800 - (. & 1023)) & 1023);
+*p_map.o(.text._PIT_CheckThing)   /* .text._PIT_CheckThing 550 bytes, 13269 fetches */
+. = . + ((330 - (. & 1023)) & 1023);
+*pcfx_timer_irq.o(.text._pcfx_rainbow_arm)   /* .text._pcfx_rainbow_arm 342 bytes, 34626 fetches */
+*libgamefx.a:cdda.o(.text._leave)   /* fill 130 bytes */
+. = . + ((802 - (. & 1023)) & 1023);
+*libgamefx.a:cdda.o(.text._send)   /* .text._send 430 bytes, 65319 fetches */
+*m_menu.o(.text._M_DrawNewGame)   /* fill 110 bytes */
+. = . + ((330 - (. & 1023)) & 1023);
+*p_spec.o(.text._P_UpdateSpecials)   /* .text._P_UpdateSpecials 500 bytes, 22426 fetches */
+. = . + ((844 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._R_RenderSegLoop)   /* .text._R_RenderSegLoop 486 bytes, 58130 fetches */
+*libgamefx.a:cdda.o(.text._eris_cdda_notify_cd_read)   /* fill 68 bytes */
+. = . + ((376 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._R_PointInSubsector)   /* .text._R_PointInSubsector 162 bytes, 38697 fetches */
+*libc.a:lib_a-makebuf.o(.text)   /* fill 264 bytes */
+. = . + ((810 - (. & 1023)) & 1023);
+*p_mobj.o(.text._P_XYMovement)   /* .text._P_XYMovement 760 bytes, 7362 fetches */
+*p_genlin.o(.text._EV_DoGenDoor)   /* fill 660 bytes */
+*m_cheat.o(.text._cheat_ammo)   /* fill 188 bytes */
+. = . + ((384 - (. & 1023)) & 1023);
+*s_sound.o(.text._S_UpdateSounds)   /* .text._S_UpdateSounds 150 bytes, 7514 fetches */
+*p_mobj.o(.text._P_NightmareRespawn)   /* fill 262 bytes */
+. = . + ((810 - (. & 1023)) & 1023);
+*p_enemy.o(.text._P_NewChaseDir)   /* .text._P_NewChaseDir 534 bytes, 500 fetches */
+*libgamefx.a:cdda.o(.text._eris_cdda_before_read)   /* fill 64 bytes */
+. = . + ((386 - (. & 1023)) & 1023);
+*s_sound.o(.text._S_StopSound)   /* .text._S_StopSound 78 bytes, 110 fetches */
+*libgamefx.a:cdda.o(.text._audio)   /* fill 336 bytes */
+. = . + ((810 - (. & 1023)) & 1023);
+*p_pspr.o(.text._A_Light2)   /* .text._A_Light2 8 bytes, 3 fetches */
+. = . + ((820 - (. & 1023)) & 1023);
+*i_video.o(.text._I_StartFrame)   /* .text._I_StartFrame 36 bytes, 850 fetches */
+*w_wad.o(.text._W_NumLumps)   /* fill 10 bytes */
+. = . + ((880 - (. & 1023)) & 1023);
+*p_maputl.o(.text._P_SetThingPosition)   /* .text._P_SetThingPosition 234 bytes, 8044 fetches */
+*p_pspr.o(.text._A_FireShotgun2)   /* fill 292 bytes */
+. = . + ((396 - (. & 1023)) & 1023);
+*d_client.o(.text._D_BuildNewTiccmds)   /* .text._D_BuildNewTiccmds 124 bytes, 25649 fetches */
+*libc.a:lib_a-nano-mallocr.o(.text)   /* fill 284 bytes */
+. = . + ((812 - (. & 1023)) & 1023);
+*g_game.o(.text._G_BuildTiccmd)   /* .text._G_BuildTiccmd 176 bytes, 9490 fetches */
+. = . + ((990 - (. & 1023)) & 1023);
+*libgamefx.a:cdda.o(.text._kreg)   /* .text._kreg 40 bytes, 671 fetches */
+*g_game.o(.text._G_DoSaveGame)   /* fill 372 bytes */
+*pcfx_boot.o(.text._pcfx_load_progress_end)   /* fill 4 bytes */
+. = . + ((396 - (. & 1023)) & 1023);
+*pcfx_text.o(.text._pcfx_text_putc)   /* .text._pcfx_text_putc 150 bytes, 2930 fetches */
+*libgamefx.a:cd.o(.text._eris_cd_read_dma)   /* fill 256 bytes */
+. = . + ((816 - (. & 1023)) & 1023);
+*p_maputl.o(.text._P_PointOnLineSide)   /* .text._P_PointOnLineSide 80 bytes, 5906 fetches */
+. = . + ((904 - (. & 1023)) & 1023);
+*pcfx_texmap.o(.text._pcfx_draw_posts)   /* .text._pcfx_draw_posts 378 bytes, 395280 fetches */
+*libgamefx.a:cd.o(.text._cd_take_message)   /* fill 144 bytes */
+. = . + ((402 - (. & 1023)) & 1023);
+*p_enemy.o(.text._P_CheckMeleeRange)   /* .text._P_CheckMeleeRange 132 bytes, 435 fetches */
+*pcfx_wad.o(.text._pcfx_cd_read_ram)   /* fill 266 bytes */
+. = . + ((816 - (. & 1023)) & 1023);
+*i_video.o(.text._I_StartTic)   /* .text._I_StartTic 4 bytes, 118 fetches */
+*libc.a:lib_a-nano-callocr.o(.text)   /* fill 60 bytes */
+. = . + ((888 - (. & 1023)) & 1023);
+*p_map.o(.text._P_AddSecnode)   /* .text._P_AddSecnode 140 bytes, 4215 fetches */
+*pcfx_save.o(.text._PCFX_SaveLoad)   /* fill 392 bytes */
+. = . + ((410 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._R_DrawFuzzColumn)   /* .text._R_DrawFuzzColumn 132 bytes, 69301 fetches */
+*p_enemy.o(.text._PIT_VileCheck)   /* fill 334 bytes */
+. = . + ((890 - (. & 1023)) & 1023);
+*m_random.o(.text._P_Random)   /* .text._P_Random 36 bytes, 1400 fetches */
+. = . + ((928 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._P_RunThinkers)   /* .text._P_RunThinkers 210 bytes, 415536 fetches */
+*p_plats.o(.text._EV_DoPlat)   /* fill 644 bytes */
+*d_main.o(.text._D_DoAdvanceDemo)   /* fill 130 bytes */
+. = . + ((904 - (. & 1023)) & 1023);
+*i_system_pcfx.o(.text._I_FinishUpdate_e32)   /* .text._I_FinishUpdate_e32 618 bytes, 5102 fetches */
+*p_ceilng.o(.text._EV_DoCeiling)   /* fill 372 bytes */
+*libgamefx.a:cd.o(.text._eris_cd_read_kram)   /* fill 32 bytes */
+. = . + ((906 - (. & 1023)) & 1023);
+*r_hotpath.o(.text._R_PointOnSide)   /* .text._R_PointOnSide 104 bytes, 54942 fetches */
+. = . + ((1010 - (. & 1023)) & 1023);
+*i_system_pcfx.o(.text._I_ProcessKeyEvents)   /* .text._I_ProcessKeyEvents 366 bytes, 60661 fetches */
+*g_game.o(.text._G_Responder)   /* fill 548 bytes */
+*pcfx_save.o(.text._PCFX_SaveStrerror)   /* fill 4 bytes */
+. = . + ((916 - (. & 1023)) & 1023);
+*p_map.o(.text._P_CreateSecNodeList)   /* .text._P_CreateSecNodeList 428 bytes, 13729 fetches */
+*z_zone.o(.text._Z_Malloc)   /* fill 584 bytes */
+. = . + ((916 - (. & 1023)) & 1023);
+*p_map.o(.text._PTR_SlideTraverse)   /* .text._PTR_SlideTraverse 210 bytes, 1522 fetches */
+*p_mobj.o(.text._P_SpawnMapThing)   /* fill 634 bytes */
+*libgamefx.a:filesys.o(.text._filesys_load_file)   /* fill 176 bytes */
+. = . + ((916 - (. & 1023)) & 1023);
+*p_pspr.o(.text._A_ReFire)   /* .text._A_ReFire 60 bytes, 7 fetches */
+. = . + ((976 - (. & 1023)) & 1023);
+*p_enemy.o(.text._P_NoiseAlert)   /* .text._P_NoiseAlert 34 bytes, 18 fetches */
+. = . + ((1014 - (. & 1023)) & 1023);
+*p_enemy.o(.text._P_RecursiveSound)   /* .text._P_RecursiveSound 298 bytes, 9439 fetches */
+*am_map.o(.text._AM_Responder)   /* fill 614 bytes */
+*pcfx_syscalls.o(.text._write)   /* fill 4 bytes */
+. = . + ((920 - (. & 1023)) & 1023);
+*p_maputl.o(.text._P_AproxDistance)   /* .text._P_AproxDistance 32 bytes, 6836 fetches */
+*libgamefx.a:filesys.o(.text._filesys_read)   /* fill 40 bytes */
+. = . + ((992 - (. & 1023)) & 1023);
+*pcfx_weapon.o(.text._pcfx_weapon_add)   /* .text._pcfx_weapon_add 290 bytes, 16742 fetches */
+*g_game.o(.text._G_DoPlayDemo)   /* fill 632 bytes */
+*g_game.o(.text._G_SaveGame)   /* fill 16 bytes */
+. = . + ((920 - (. & 1023)) & 1023);
+*i_sound_pcfx.o(.text._I_StartSound)   /* .text._I_StartSound 566 bytes, 278 fetches */
+*p_floor.o(.text._EV_DoDonut)   /* fill 444 bytes */
+*pcfx_syscalls.o(.text._read)   /* fill 4 bytes */
+*pcfx_syscalls.o(.text._lseek)   /* fill 4 bytes */
+*pcfx_syscalls.o(.text._close)   /* fill 4 bytes */
+. = . + ((932 - (. & 1023)) & 1023);
+*s_sound.o(.text._S_StartSoundAtVolume)   /* .text._S_StartSoundAtVolume 550 bytes, 228 fetches */
+*r_data.o(.text._R_InitData)   /* fill 518 bytes */
+*pcfx_syscalls.o(.text._isatty)   /* fill 4 bytes */
+. = . + ((1000 - (. & 1023)) & 1023);
+*libgamefx.a:cdda.o(.text._eris_cdda_music_pump_fields)   /* .text._eris_cdda_music_pump_fields 652 bytes, 5505 fetches */
+*p_pspr.o(.text._A_Saw)   /* fill 368 bytes */
+. = . + ((1008 - (. & 1023)) & 1023);
+*r_hotpath.o(.text.unlikely._R_FrameBgProbe)   /* .text.unlikely._R_FrameBgProbe 248 bytes, 1106 fetches */

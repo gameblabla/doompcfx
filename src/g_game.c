@@ -948,6 +948,7 @@ void G_DoCompleted (void)
     _g->wminfo.totaltimes = (_g->totalleveltimes += (_g->leveltime - _g->leveltime%35));
 
     _g->gamestate = GS_INTERMISSION;
+    W_EndGameplay();
     _g->automapmode &= ~am_active;
 
     // lmpwatch.pl engine-side demo testing support

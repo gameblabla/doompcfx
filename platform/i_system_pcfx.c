@@ -37,6 +37,7 @@
 #include "pcfx.h"
 #include "pcfx_kram.h"
 #include "bench_mark.h"
+#include "pcfx_dbg.h"
 #include "pcfx_present.h"
 #include "pcfx_weapon.h"
 #include "pcfx_text.h"
@@ -45,7 +46,7 @@
 #include "pcfx_sum32.h"
 #include "pcfx_dupinfo.h"   /* generated: PCFX_SKY_SUM */
 #include "w_wad.h"
-#include "pcfx_sky.h"       /* generated RAINBOW sky params (PCFX_SKY_BYTES, ...) */
+#include "pcfx_rainbow.h"   /* pcfx_sky.h (generated: PCFX_SKY_BYTES, ...), idle rasters */
 
 /* The RAINBOW sky stream is embedded on the CD (cdlink `append`) and DMA'd into
  * KRAM at runtime; its start sector comes from the CD-linker-generated lbas.h.
@@ -119,11 +120,13 @@ static void king_set_display_page(int page, int top)
     /* Screen line of row 0.  The page has 256 rows and wraps: a level's view is
      * shown VIEWTOP lines down, below rows 248..255, which stay black.  Pictures
      * fill the screen from line 0, so the scroll belongs to the flip. */
+    uint32_t psw = pcfx_irq_save();     /* a tick between select and data: pcfx.h */
     king_set_scroll(KING_BG0, 0, -top);
     king_set_scroll(KING_BG0SUB, 0, -top);
     uint32_t cg = pcfx_fb_page_base(page) / KRAM_CG_UNIT;
     king_set_bat_cg_addr(KING_BG0, 0, cg);
     king_set_bat_cg_addr(KING_BG0SUB, 0, cg);
+    pcfx_irq_restore(psw);
     s_display_buf = page;
 }
 
@@ -260,9 +263,27 @@ uint32_t pcfx_fb_display_base(void)
  * past the 256px decoded line (see RAINBOW_Fast_FetchRaster) — so any pan drops
  * the sky to black. Endless mode makes that counter an 8-bit value that wraps at
  * 256, so the 256px sky scrolls seamlessly. Matches waifu's working setup. */
+static inline void rainbow_control(unsigned control)
+{
+    __asm__ volatile ("out.h %0,0x204[r0]" : : "r" (control) : "memory");
+}
+
+/* A soft reset, then the registers.  C6271 2.1.2 and 2.3: bit 0 (SRT) takes effect at an
+ * -HSYNC, the chip must be left alone for a raster after it is written, and in reset
+ * every other register ignores writes, so SRT comes first.  No transfer may be running.
+ *
+ * That holds for the other bits of 0x204 too: endless scroll (CHR) written together with
+ * the SRT that ends the reset is lost, and on a console the sky then stops at a vertical
+ * edge, where the image ends.  So the 3 is written again once the chip runs. */
 static void rainbow_setup(void)
 {
-    uint16_t zero = 0, control = 3;
+    uint16_t zero = 0;
+    rainbow_control(0);
+    pcfx_wait_hsyncs(2);
+    rainbow_control(1);
+    pcfx_wait_hsyncs(2);
+    rainbow_control(3);
+    pcfx_wait_hsyncs(2);
     __asm__ volatile (
         "out.b %[z],0x200[r0]\n"
         "out.b %[z],0x202[r0]\n"
@@ -271,8 +292,7 @@ static void rainbow_setup(void)
         "out.h %[z],0x20c[r0]\n"
         "out.h %[z],0x210[r0]\n"
         "out.h %[z],0x214[r0]\n"
-        "out.h %[c],0x204[r0]\n"
-        : : [z] "r" (zero), [c] "r" (control) : "r10", "memory");
+        : : [z] "r" (zero) : "r10", "memory");
 }
 
 /* Pan. Endless mode wraps the source column at 256, so only 8 bits matter. */
@@ -364,6 +384,7 @@ static int cd_kram_read(unsigned lba, unsigned addr, unsigned bytes, unsigned su
     static int dma_dead;
     int ok = 0;
 
+    eris_cdda_before_read();
     lba += g_cd_lba_bias;
     eris_cd_set_attempts(PCFX_CD_ATTEMPTS);
     for (int round = 0; round < 3 && !ok; round++) {
@@ -376,6 +397,8 @@ static int cd_kram_read(unsigned lba, unsigned addr, unsigned bytes, unsigned su
             if (!pio || !dma_dead)
                 got = eris_cd_read_kram(at, addr, bytes);
 #endif
+            if (!got && !pcfx_cd_media_error() && pcfx_cd_unstick())
+                continue;
             if (!got && pio && (dma_dead || !pcfx_cd_media_error())) {
                 got = eris_cd_read_kram_pio(at, addr, 1, bytes);
                 if (got) dma_dead = 1;
@@ -498,13 +521,27 @@ static void rainbow_start(void)
 #endif
 }
 
-/* Stop arming, and clear the transfer enable so no further field is decoded. */
+/* Stop arming, let the running field end, then clear the transfer enable and hold the
+ * decoder in reset, where it takes no data (C6271 2.3.1).
+ *
+ * REG.40 = 0 stops a transfer at once (C6272_2 3.4.2), and KING sends the words it had
+ * fetched ahead first when the next one starts.  Behind a whole strip those are the zero
+ * dummies; from a strip cut in the middle they are picture data, in front of the next
+ * level's first header.  This used to cut wherever the raster was. */
 static void rainbow_stop(void)
 {
-    uint32_t psw = pcfx_irq_save();
     g_pcfx_rainbow_blocks = 0;
-    king_reg16(0x40, 0x0000);
-    pcfx_irq_restore(psw);
+    for (unsigned spin = 0; ; spin++) {
+        uint32_t psw = pcfx_irq_save();
+        unsigned r = pcfx_tetsu_raster_stable();
+        int idle = r >= PCFX_SKY_IDLE_FIRST || r <= PCFX_SKY_IDLE_LAST;
+        if (idle || spin >= 100000u)    /* bounded, should the raster stand still */
+            king_reg16(0x40, 0x0000);
+        pcfx_irq_restore(psw);
+        if (idle || spin >= 100000u)
+            break;
+    }
+    rainbow_control(0);
 }
 
 void I_SetRainbowActive_e32(int on)
@@ -519,6 +556,7 @@ void I_SetRainbowActive_e32(int on)
             /* Decode a field BEFORE the plane is enabled: an idle HuC6271 still
              * presents whatever it last produced. The arm may just miss the
              * first of these blanks; then its field ends at the third. */
+            rainbow_setup();
             rainbow_set_hscroll(rainbow_view_hscroll());
             rainbow_start();
             for (int field = 0; field < 3; field++)
@@ -536,13 +574,14 @@ void I_SetRainbowActive_e32(int on)
     } else {
         /* Hide the plane FIRST, then stop the decoder. */
         tetsu_apply_layer_mix(0);
+        /* Before the stop: the flip writes the pan, and the decoder in reset must be left alone. */
+        pcfx_present_flush();
         rainbow_stop();
-        /* Leave gameplay: finish any outstanding flip, then hand back to the
+        /* Leave gameplay: the last flip is made, hand back to the
          * classic synchronous 2-buffer presenter on buffers {0,1}. The display
          * may legitimately sit on buffer 2 or 3 for one more frame (the old scene,
          * exactly what the classic path also leaves on screen); the next
          * classic present flips away from it. */
-        pcfx_present_flush();
         s_triple = 0;
         if (s_back_page >= 2) {
             s_back_page = (s_display_buf == 0) ? 1 : 0;
@@ -566,7 +605,8 @@ extern uint32_t g_bl_vsync, g_bl_upload, g_bl_rearm;
 
 void pcfx_present_poll(void)
 {
-    unsigned r = pcfx_tetsu_raster_stable();
+    /* A palette waits for the blank through a whole field: do not read 0x300 all along. */
+    unsigned r = g_pcfx_quiet ? PCFX_VBLANK_EVB : pcfx_tetsu_raster_stable();
 
     /* C6261 2.1.3 (5): palette RAM writes during display put noise on screen. */
     if (g_pcfx_palette_pend && pcfx_raster_in_vblank(r)) {
@@ -585,8 +625,12 @@ void pcfx_present_poll(void)
     {
         uint64_t _t = itu_ticks();
 #endif
+        dbg_phase(DBG_WEAPON);
+        dbg_vdc(1);
         pcfx_weapon_present();
         pcfx_text_flush();
+        dbg_vdc(0);
+        dbg_phase(DBG_TEXT);
 #if defined(SERIAL_LOG) || defined(COARSE_RENDER_PROFILE)
         g_bl_upload += (uint32_t)(itu_ticks() - _t);
     }
@@ -615,26 +659,30 @@ void pcfx_present_fatal(void)
     uint32_t psw = pcfx_irq_save();     /* also called from an exception, any state */
     g_pcfx_flip.pend = 0;
     pcfx_irq_restore(psw);
+    dbg_vdc(1);                         /* the recorder's rows stay as they are */
     s_pend_buf = -1;
     s_triple = s_im_mode = 0;
+    pcfx_weapon_hide();                 /* sprites and messages lie over the panel */
+    pcfx_text_begin();
     video_wait_vsync();
-    psw = pcfx_irq_save();
+    pcfx_weapon_present();
+    pcfx_text_present();
     king_set_display_page(s_display_buf, PAGE_TOP());
-    pcfx_irq_restore(psw);
 }
 
 static void pcfx_rainbow_init(void)
 {
     /* Route RAINBOW + ADPCM to KRAM page 1 (framebuffer stays on page 0). */
-    king_set_page_setting(KPS_RAINBOW1 | KPS_ADPCM1);
-    rainbow_setup();
     /* Boot lands on the title screen, where the sky must NOT show: decoder
-     * stopped, plane off, until I_SetRainbowActive_e32(true). */
+     * stopped, plane off, until I_SetRainbowActive_e32(true).  REG.0F: a page may only
+     * change while its transfer is off. */
     rainbow_stop();
+    king_set_page_setting(KPS_RAINBOW1 | KPS_ADPCM1);
 
 #ifdef DEV_RAINBOW_TEST
     s_rainbow_loaded = rainbow_load_cd();
     s_rainbow_active = 1;
+    rainbow_setup();
     rainbow_start();
     /* Diagnostic: demo-exact full-screen RAINBOW (rainbow priority 7, BG fully
      * OFF, microprogram off) to isolate whether the transfer+data decode. */
@@ -1243,8 +1291,10 @@ void I_FinishUpdate_e32(const byte *srcBuffer, const byte *pallete,
 #if defined(SERIAL_LOG) || defined(COARSE_RENDER_PROFILE)
     { uint64_t _t = itu_ticks();
 #endif
+    dbg_vdc(1);
     pcfx_weapon_present();
     pcfx_text_present();   /* flush the BG font tilemap (also vblank, after the weapon) */
+    dbg_vdc(0);
 #if defined(SERIAL_LOG) || defined(COARSE_RENDER_PROFILE)
       g_bl_upload += (uint32_t)(itu_ticks() - _t);
     }
@@ -1313,6 +1363,10 @@ static uint32_t pad_read(unsigned port)
     contrlr_port_init((int)port);
     return last[port];
 }
+
+#ifdef DEV_KINGTEST
+uint32_t kt_pad(void) { return pad_read(0); }
+#endif
 
 void pcfx_mouse_poll(void)
 {
@@ -1445,10 +1499,12 @@ void I_Error(const char *error, ...)
     va_start(v, error);
     vsnprintf(msg, sizeof(msg), error, v);
     va_end(v);
+    g_pcfx_watch = 0;
     pcfx_fatal_blink(msg);
 }
 
 void I_Quit_e32(void)
 {
+    g_pcfx_watch = 0;
     for (;;) { }
 }

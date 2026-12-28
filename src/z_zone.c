@@ -94,6 +94,10 @@
  * never runs, so give the link back 32 KiB.  The zone is only borrowed as
  * raw read scratch (Z_DevScratch) and still dwarfs MTX_BYTES. */
 #define ZONE_SIZE_KB 1494
+#elif defined(DEV_KINGTEST)
+#define ZONE_SIZE_KB 1500
+#elif defined(DEV_HWDEBUG) && !defined(DEV_HWDEBUG_LIGHT)
+#define ZONE_SIZE_KB 1510
 #elif defined(SERIAL_LOG)
 #define ZONE_SIZE_KB 1518
 #else

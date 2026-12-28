@@ -672,6 +672,7 @@ void D_DoAdvanceDemo(void)
 
     _g->pagetic = TICRATE * 11;         /* killough 11/98: default behavior */
     _g->gamestate = GS_DEMOSCREEN;
+    W_EndGameplay();
 
 
     if (!demostates[++_g->demosequence][_g->gamemode].func)
@@ -940,6 +941,10 @@ static void D_DoomMainSetup(void)
     //jff 9/3/98 use logical output routine
     lprintf(LO_INFO,"ST_Init: Init status bar.");
     ST_Init();
+
+#ifdef DEV_KINGTEST
+    { extern void PCFX_KingTest(void); PCFX_KingTest(); }   /* platform/pcfx_kingtest.c */
+#endif
 
     // Bring the BIOS backup-memory filesystem up before anything touches
     // saves or settings, so a missing/unformatted device is reported once

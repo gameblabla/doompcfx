@@ -4,6 +4,9 @@
  *   NMI       A console raises one, now and then, after a load or store at a misaligned
  *             address (measured on hardware: pcfxemu's v810_cpu.c, v810_misalign), and
  *             nothing in the game wants an NMI.  The access is complete: return.
+ *             An exception inside an interrupt or an exception comes here too (ECR's upper
+ *             half has its code): returning would run into it again for ever, so it is
+ *             shown like the others.
  *   DIV by 0  The registers are unchanged; go on behind the 2-byte instruction.
  *   others    Show what happened on the fatal error panel (pcfx_crash).
  *
@@ -15,6 +18,11 @@ _pcfx_nmi_entry:
 	add	-8, sp
 	st.w	r10, 0[sp]
 	st.w	r11, 4[sp]
+	stsr	ecr, r10
+	shr	16, r10
+	ori	0xFFD0, r0, r11
+	cmp	r11, r10
+	bne	.Ldouble
 	movhi	hi(_g_pcfx_nmi_count), r0, r11
 	movea	lo(_g_pcfx_nmi_count), r11, r11
 	ld.w	0[r11], r10
@@ -24,6 +32,10 @@ _pcfx_nmi_entry:
 	ld.w	4[sp], r11
 	add	8, sp
 	reti				/* PSW.NP is set: from FEPC/FEPSW */
+.Ldouble:
+	stsr	fepc, r7
+	mov	r10, r6
+	jr	_pcfx_crash_double
 	.size	_pcfx_nmi_entry, .-_pcfx_nmi_entry
 
 	.global	_pcfx_div0_entry
@@ -52,6 +64,13 @@ _pcfx_div0_entry:
 _pcfx_crash_entry:
 	stsr	ecr, r6
 	stsr	eipc, r7
+_pcfx_crash_double:
+	stsr	psw, r10
+	movhi	0xF, r0, r11		/* NP and EP off, ID on: with NP set another */
+	movea	0x3FFF, r11, r11	/* exception stops the CPU */
+	and	r11, r10
+	ori	0x1000, r10, r10
+	ldsr	r10, psw
 	mov	lp, r8
 	mov	sp, r9
 	movhi	hi(__stack), r0, sp	/* the old one may be what went wrong */

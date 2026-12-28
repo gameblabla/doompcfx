@@ -78,6 +78,7 @@ void F_StartFinale (void)
 {
     _g->gameaction = ga_nothing;
     _g->gamestate = GS_FINALE;
+    W_EndGameplay();
     _g->automapmode &= ~am_active;
 
     // killough 3/28/98: clear accelerative text flags

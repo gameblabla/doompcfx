@@ -22,10 +22,12 @@
 #include <pcfx/types.h>
 #include <pcfx/sound.h>
 #include <eris/cd.h>
+#include <eris/scsi.h>
 #include <eris/cdda.h>
 
 #include "pcfx.h"
 #include "pcfx_kram.h"
+#include "pcfx_dbg.h"
 #include "pcfx_time.h"    /* g_ms_irq: the IRQ ms clock voices are timed against */
 #include "pcfx_boot.h"    /* pcfx_boot_progress_tick: boot-bar nudge for this read */
 #include "pcfx_sfx.h"      /* generated: pcfx_sfx_meta[], counts (bank is on the CD) */
@@ -59,17 +61,14 @@ static int g_adpcm_ready = 0;
  * both voices: bit0/bit1 are the ch0/ch1 play-enables and bits[3:2] the rate,
  * which the two voices share (fine -- the whole bank is baked at one rate). */
 #define ADPCM_CTRL   0x50u   /* bits[1:0] play-enable (edge start), bits[3:2]=rate */
-/* REG.51/REG.52 (C6272_1: "Selects ring or sequential operation ..., ENABLES
- * TRANSFER, and controls half/end event generation"): D0 ring/sequential,
- * D1 transfer enable, D2 half/end event enable.
- *
- * This was 0 -- sequential, and the transfer-enable bit CLEAR. Both retail
- * discs caught mid-playback set D1: Team Innocent holds 0x0002 on both channels
- * (sequential one-shots, exactly our use), Miraculum 0x0007 (ring + enable +
- * event, its streamed-refill model). 0x0002 is the retail value for the way
- * this port uses the engine. */
+/* REG.51/REG.52: D0 ring/sequential, D1 interrupt at the end address, D2 interrupt at
+ * the half.  (The English translation calls D1 a transfer enable; the Japanese C6272_1
+ * does not.)  0x0002 is what Team Innocent holds for its one-shots.  The interrupt is
+ * masked (pcfx_support.c), but KING keeps the request up until REG.53 is read, so
+ * I_StartSound reads it. */
 #define ADPCM_CHCFG(ch) (0x51u + (unsigned)(ch))        /* value: ADPCM_CHCFG_ONESHOT */
-#define ADPCM_CHCFG_ONESHOT 0x0002u  /* sequential + transfer enable, no event   */
+#define ADPCM_CHCFG_ONESHOT 0x0002u  /* sequential, end interrupt                */
+#define ADPCM_STATUS 0x53u
 #define ADPCM_SAL(ch)   (0x58u + ((unsigned)(ch) << 2)) /* start addr / 256 (10b)  */
 #define ADPCM_END(ch)   (0x59u + ((unsigned)(ch) << 2)) /* end word addr (18b)     */
 #define ADPCM_RATE   ADPCM_RATE_8000   /* == DST_RATE in tools/gen_pcfx_sfx.py */
@@ -167,24 +166,12 @@ typedef char pcfx_sky_fits_below_adpcm[
  * sound: wrong DC level, wrong step size, and 4.1's `dt' = (A(N)+1)*S(N-1)/8`
  * carries that wrong scale forward through the whole sample.
  *
- * The Tetsu raster counter steps once per horizontal period, so one observed
- * change is one -HSYNC. Wait for TWO, so the assert cannot lose a race against
- * the edge it was written next to. Interrupts stay ENABLED here: the voice is
- * muted and its buffer disabled for the duration, which is the state we want it
- * in anyway, and the ~130 us must not be spent with the ms clock stopped. The
- * spin is bounded so a stalled raster can never wedge a sound trigger. */
+ * Wait for TWO, so the assert cannot lose a race against the edge it was written next
+ * to. Interrupts stay ENABLED here: the voice is muted and its buffer disabled for the
+ * duration, which is the state we want it in anyway. */
 static void adpcm_reset_settle(void)
 {
-    unsigned prev  = pcfx_tetsu_raster_stable();
-    unsigned edges = 0;
-
-    for (unsigned spins = 0; spins < 4000u; spins++)
-    {
-        unsigned r = pcfx_tetsu_raster_stable();
-        if (r == prev) continue;
-        prev = r;
-        if (++edges >= 2u) return;
-    }
+    pcfx_wait_hsyncs(2);
 }
 
 static void adpcm_reset(void)
@@ -251,8 +238,7 @@ void I_InitSound(void)
     adpcm_reset();
     pcfx_sky_preload();
     adpcm_load_bank();
-    /* After the bank load: that DMA is a CD read, and this leaves the CD-DA
-     * manager's read accounting in sync with the drive's actual state. */
+    /* Reads the disc's TOC, which waits for the drive: here at boot, never later. */
     eris_cdda_music_init();
 }
 
@@ -293,6 +279,9 @@ int I_StartSound(int id, int channel, int vol, int sep, int is_player)
      * a voice pointed at the wrong KRAM word, decoding whatever is next in the
      * bank. */
 
+    dbg_sound(ch, id);
+    dbg_phase(DBG_SND_OFF);
+
     /* Phase 1: mute this voice, stop its buffer, ASSERT its decoder reset.
      * The mute goes first per C6230 4.3 -- "software should first reduce volume
      * to -inf and then reset", or the DC step out of the previous sound's held
@@ -304,12 +293,18 @@ int I_StartSound(int id, int channel, int vol, int sep, int is_player)
         adpcm_set_volume((uint8_t)ch, 0, 0);
         king_reg16(ADPCM_CTRL, ctrl_keep(ch));    /* this voice's bit low: arm  */
         adpcm_set_control(ADPCM_RATE, 1, 1, ch == 0, ch == 1);
+        king_reg_select(ADPCM_STATUS);
+        uint32_t ended;
+        __asm__ volatile ("in.h 0x604[r0], %0" : "=r"(ended) : : "memory");
+        (void)ended;
 
         pcfx_irq_restore(psw);
     }
 
     /* Phase 2: let a real -HSYNC latch it. Interrupts on; the voice is silent. */
+    dbg_phase(DBG_SND_WAIT);
     adpcm_reset_settle();
+    dbg_phase(DBG_SND_ON);
 
     /* Phase 3: release the reset, point the buffer at the sample, restore the
      * volume, and give the enable its 0->1 edge. ctrl_keep() is re-sampled here
@@ -328,6 +323,8 @@ int I_StartSound(int id, int channel, int vol, int sep, int is_player)
 
         pcfx_irq_restore(psw);
     }
+
+    dbg_phase(DBG_SND_DONE);
 
     /* Four ADPCM nibbles decode per KRAM word, so the sample runs
      * word_count*4 samples at snd_samplerate Hz. Peaks at 512*4000 with the
@@ -374,9 +371,9 @@ void I_StopSound(int channel)
  * order. It emits a CDDA_TRACK_SONGnn define per stem, so we look up by name and
  * the on-disc ordering stays irrelevant.
  *
- * A CD data read stops the drive's audio engine, so every read site calls
- * eris_cdda_notify_cd_read() and the manager restarts playback from the pump
- * (I_StartFrame). Without that, music would die at the first level load. */
+ * A CD data read stops the drive's audio engine, so every read stands between
+ * eris_cdda_before_read() and eris_cdda_notify_cd_read() (pcfx_cd_read_ram,
+ * cd_kram_read), and the pump (I_StartFrame) starts the music again afterwards. */
 #include "sounds.h"
 
 /* Generated by pcfx-cdlink (`cddaheader` in cdlink.txt) on the first link pass;
@@ -497,16 +494,15 @@ static uint8_t music_track_for(int handle)
     return song_track[song];
 }
 
-/* Called once per frame from I_StartFrame: (re)issues CD-DA once loads settle.
- *
- * With interrupts off: the library holds the timer's interrupt enable down during a
- * drive command, by read, modify, write.  An interrupt taken late, behind that write,
- * would set the enable again (platform/pcfx_timer_irq.S) in the middle of the command. */
+/* Called once per frame from I_StartFrame. The manager sends the drive one command, or looks
+ * once whether the last one has been answered: a seek takes a console's drive seconds, and
+ * the game goes on meanwhile. Interrupts stay on (the library holds them off for one KING
+ * register pair at a time), and a drive that hangs is the library's business too. */
 void pcfx_cdda_pump(void)
 {
-    uint32_t psw = pcfx_irq_save();
-    eris_cdda_music_pump();
-    pcfx_irq_restore(psw);
+    /* fields of 59.94 Hz, split so that it does not overflow */
+    uint32_t ms = g_ms_irq;
+    eris_cdda_music_pump_fields(ms / 50000u * 2997u + ms % 50000u * 2997u / 50000u);
 }
 
 /* Silence CD-DA ahead of a burst of CD->KRAM transfers, and keep it silent.
@@ -525,9 +521,7 @@ void pcfx_cdda_pump(void)
  * anything or risk leaving the score off. */
 void pcfx_cdda_mute_for_dma(void)
 {
-    uint32_t psw = pcfx_irq_save();     /* as in pcfx_cdda_pump */
     eris_cdda_music_pause();
-    pcfx_irq_restore(psw);
 }
 
 void pcfx_cdda_play_track(int track)
@@ -537,9 +531,7 @@ void pcfx_cdda_play_track(int track)
 
 void pcfx_cdda_stop(void)
 {
-    uint32_t psw = pcfx_irq_save();     /* as in pcfx_cdda_pump */
     eris_cdda_music_stop();
-    pcfx_irq_restore(psw);
 }
 
 /* Doom's music volume is 0..15; KING's CD-DA level is 0..63. */

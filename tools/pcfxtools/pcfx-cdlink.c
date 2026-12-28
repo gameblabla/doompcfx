@@ -38,7 +38,14 @@ Additional cddaheader/cddadir support for Red Book audio tracks, 2026.
    and again at the data-track2 -> first-CDDA-track3 boundary, matching every
    retail/PC-FXGA disc surveyed (Team Innocent, N-nyuu, Same Game FX): 2
    seconds, INDEX 00/01 within the SAME file, not a synthesized PREGAP line. */
-#define DATA_PREGAP_SECTORS 150u
+#define AUDIO_PREGAP_SECTORS 150u
+
+/* The data track's own pregap is 3 s, as on the retail discs. Not 2 s: cdrecord
+   -raw96r generates a pregap in transfers of 26 sectors and leaves every second one
+   unscrambled. Of 150 sectors the last 20, right in front of the boot sector, are
+   bad ones; of 225 the last 17 are good (read back from a CD-R, LBA 583..599).
+   See docs/cd-layout-and-loading.md. */
+#define DATA_PREGAP_SECTORS 225u
 
 /* Raw MODE 1 sectors (ECMA-130): sync, header, 2048 data bytes, EDC, 8 zero
    bytes, P and Q parity. Retail discs and plants work in 2352-byte sectors; with
@@ -728,7 +735,7 @@ int main(int argc, char *argv[])
     files[0].sectors = (uint32_t)binblocks;
 
     /* If a track1audio warning/lead track is configured, it (and the real
-       2-second pregap embedded ahead of the data track) physically precedes
+       pregap embedded ahead of the data track) physically precedes
        the data track on the disc, so every disc-absolute LBA we bake for our
        own runtime (lbaheader -> the CD DMA reader) needs that length added as a
        base offset. BootHeader.sect_off/prog_off stay track-relative (the
@@ -790,7 +797,7 @@ int main(int argc, char *argv[])
     }
 
     if(track1audio[0]) {
-        /* Real (non-synthesized) 2-second pregap physically embedded ahead
+        /* Real (non-synthesized) pregap physically embedded ahead
            of the data track's own content, addressed via the cue's own
            INDEX 00/01 pair within this same file -- BIOS/BootHeader-relative
            offsets (sect_off etc.) are unaffected since they count from
@@ -894,12 +901,17 @@ int main(int argc, char *argv[])
        Innocent, N-nyuu, Same Game FX): audio track 01 first (a short
        lead/warning track, same convention as "do not play this track on a
        CD player"), then the MODE1 data track. A real (embedded-bytes)
-       2-second pregap sits at the audio1->data2 boundary and again at the
-       data2->first-CDDA-track boundary, expressed as INDEX 00/01 within the
+       pregap sits at the audio1->data2 boundary (3 s) and again at the
+       data2->first-CDDA-track boundary (2 s), expressed as INDEX 00/01 within the
        track's own file - never a synthesized PREGAP line, and never on
        audio-to-audio splices. If no track1audio is configured, fall back to
        the old data-track-first layout with no pregaps at all. */
     int first_cdda_track;
+    uint32_t toc[MAX_WAV_FILES + 3];         /* INDEX 01 of every track, lead-out */
+    int toc_count = 0;
+    uint32_t disc_pos = total_sectors;       /* the data track's end */
+    toc[toc_count++] = 0;
+    toc[toc_count++] = track1_sectors + DATA_PREGAP_SECTORS;
     if(track1audio[0]) {
         fprintf(fp, "FILE \"%s\" BINARY\n", track1_binpath);
         fprintf(fp, "  TRACK 01 AUDIO\n");
@@ -907,7 +919,8 @@ int main(int argc, char *argv[])
         fprintf(fp, "FILE \"%s\" BINARY\n", obinname);
         fprintf(fp, "  TRACK 02 MODE1/%s\n", mode1raw ? "2352" : "2048");
         fprintf(fp, "    INDEX 00 00:00:00\n");
-        fprintf(fp, "    INDEX 01 00:02:00\n");
+        fprintf(fp, "    INDEX 01 00:%02u:%02u\n",
+                DATA_PREGAP_SECTORS / 75u, DATA_PREGAP_SECTORS % 75u);
         first_cdda_track = 3;
     } else {
         fprintf(fp, "FILE \"%s\" BINARY\n", obinname);
@@ -936,13 +949,15 @@ int main(int argc, char *argv[])
            bin that was actually converted from it. */
         cleanup_wav_stem(wav_entries[i].name, stem, sizeof(stem));
         snprintf(binpath, sizeof(binpath), "%s_%s.bin", argv[2], stem);
-        if(convert_wav_to_cd_bin_pregap(wavpath, binpath, needs_pregap ? DATA_PREGAP_SECTORS : 0, &sectors) != 0) {
+        if(convert_wav_to_cd_bin_pregap(wavpath, binpath, needs_pregap ? AUDIO_PREGAP_SECTORS : 0, &sectors) != 0) {
             fprintf(stderr, "Failed to convert audio track: %s\n", wavpath);
             fclose(fp);
             free(cuename);
             free(obinname);
             return EXIT_FAILURE;
         }
+        toc[toc_count++] = disc_pos + (needs_pregap ? AUDIO_PREGAP_SECTORS : 0);
+        disc_pos += sectors;
         /* ImgBurn-style layout: each CD-DA track is its own raw 2352-byte
            BINARY file, signed-16 LE stereo at 44100 Hz. */
         fprintf(fp, "FILE \"%s\" BINARY\n", binpath);
@@ -955,6 +970,14 @@ int main(int argc, char *argv[])
         }
         printf("CDDA Track %02d: %s -> %s (%u sectors, 44100Hz/16-bit/stereo)\n",
                track_num, wavpath, binpath, sectors);
+    }
+    /* The burner refuses a cue that disagrees with this and compares it with the
+       written disc's TOC; everybody else skips REM lines. */
+    if(track1audio[0]) {
+        toc[toc_count++] = disc_pos;
+        fprintf(fp, "REM PCFX_DISC_ID 00\nREM PCFX_EXPECT_TOC");
+        for(i = 0; i < toc_count; i++) fprintf(fp, " %u", toc[i]);
+        fprintf(fp, "\n");
     }
     fclose(fp);
     free(cuename);

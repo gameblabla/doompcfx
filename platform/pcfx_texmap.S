@@ -31,7 +31,13 @@
  * COLORMAPS are indexed with the SIGNED texel (ld.b sign-extends): see
  * R_InitColormaps.  That saves a mask per pixel here.
  *
- * REGISTERS  r6 count  r7 position  r8 step  r9 texels  r10 colormap
+ * INTERRUPTS are off from the cursor of a run to its last pixel: the timer interrupt
+ * uses KING too (flip, sky), and on a console it must not come between a select and its
+ * data (pcfx.h).  It gets in between two runs, where KING's state is not needed: a run
+ * is 192 pixels at most, about 0.1 ms, and a tick is 1 ms.
+ *
+ * REGISTERS  r29/r30 PSW with interrupts off / as it was
+ *            r6 count  r7 position  r8 step  r9 texels  r10 colormap
  *            r11-r18 pixels  r19 r24 r25 r26 r28 spare addresses  r27 scratch
  *            r20 next run  r21 end  r22/r23 = 0x0D/0x0E, KING's KRAMWA/KRAMWD */
 
@@ -80,6 +86,10 @@ _\name:
 	st.w	r26, PCFX_LOW_SAVE+24[r0]
 	st.w	r27, PCFX_LOW_SAVE+28[r0]
 	st.w	r28, PCFX_LOW_SAVE+32[r0]
+	st.w	r29, PCFX_LOW_SAVE+36[r0]
+	st.w	r30, PCFX_LOW_SAVE+40[r0]
+	stsr	psw, r30
+	ori	0x1000, r30, r29
 	mov	r6, r20
 	mov	r7, r21
 	mov	0x0d, r22
@@ -96,6 +106,8 @@ _\name:
 	ld.w	PCFX_LOW_SAVE+24[r0], r26
 	ld.w	PCFX_LOW_SAVE+28[r0], r27
 	ld.w	PCFX_LOW_SAVE+32[r0], r28
+	ld.w	PCFX_LOW_SAVE+36[r0], r29
+	ld.w	PCFX_LOW_SAVE+40[r0], r30
 	jmp	[lp]
 	.size	_\name, .-_\name
 	.endm
@@ -108,6 +120,7 @@ _\name:
 	ld.w	16[r20], r9
 	ld.w	20[r20], r10
 	addi	24, r20, r20
+	ldsr	r29, psw		/* interrupts off */
 	.endm
 
 /* ---- groups of eight (columns) ---------------------------------------------------- */
@@ -224,6 +237,7 @@ _\name:
 	be	9f
 	put	r18
 9:
+	ldsr	r30, psw		/* and on: also changes the flags */
 	cmp	r21, r20
 	be	8f
 	jr	1b
@@ -297,6 +311,7 @@ _\name:
 	be	9f
 	put	r14
 9:
+	ldsr	r30, psw		/* and on: also changes the flags */
 	cmp	r21, r20
 	bne	1b
 	leave	\name

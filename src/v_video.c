@@ -64,9 +64,11 @@ void V_DrawBackground(const char* flatname)
     for(unsigned int y = 0; y < SCREENHEIGHT; y++)
     {
         const byte* s = &src[(y & 63) * 64];
+        uint32_t psw = pcfx_irq_save();     /* a KING stream is not interrupted: pcfx.h */
         FB_span(0, y);
         for(unsigned int x = 0; x < SCREENWIDTH; x++)
             FB_puti(s[x & 63]);
+        pcfx_irq_restore(psw);
     }
 }
 
@@ -150,12 +152,14 @@ void V_DrawPatch(int x, int y, int scrn, const patch_t* patch)
             if (count > 0 && dc_yl < SCREENHEIGHT)
             {
                 if (dc_yl + count > SCREENHEIGHT) count = SCREENHEIGHT - dc_yl;
+                uint32_t psw = pcfx_irq_save();
                 FB_col((unsigned)dc_x, (unsigned)dc_yl);
                 while (count--)
                 {
                     FB_puti(source[frac >> FRACBITS]);
                     frac += fracstep;
                 }
+                pcfx_irq_restore(psw);
             }
 
             column = (const column_t *)((const byte *)column + column->length + 4 );
@@ -210,8 +214,10 @@ void V_DrawPatchFull(int x, int y, const patch_t* patch)
                     g_pcfx_fb_base + (unsigned)sy * KFB_ROW_WORDS + wx;
                 uint16_t buf[MAX_SCREENHEIGHT];
 
+                uint32_t psw = pcfx_irq_save();
                 king_kram_set_read(addr, (int)KFB_ROW_WORDS);
                 for (int i = 0; i < n; i++) buf[i] = read_kram();
+                pcfx_irq_restore(psw);
 
                 if (hi)
                     for (int i = 0; i < n; i++)
@@ -220,8 +226,10 @@ void V_DrawPatchFull(int x, int y, const patch_t* patch)
                     for (int i = 0; i < n; i++)
                         buf[i] = (uint16_t)((buf[i] & 0xFF00) | src[i]);
 
+                psw = pcfx_irq_save();
                 king_kram_set_cursor(addr, (int)KFB_ROW_WORDS);
                 for (int i = 0; i < n; i++) write_kram(buf[i]);
+                pcfx_irq_restore(psw);
             }
 
             post = (const column_t*)((const byte*)post + post->length + 4);
@@ -283,8 +291,10 @@ void V_FillRect(int x, int y, int width, int height, byte colour)
         if (cnt <= 0)
             continue;
 
+        uint32_t psw = pcfx_irq_save();
         FB_span((unsigned)x0, (unsigned)yy);
         while (cnt--) FB_put(w);
+        pcfx_irq_restore(psw);
     }
 }
 
@@ -295,8 +305,10 @@ static void V_PlotPixel(int x, int y, int color)
     if ((unsigned)x >= (unsigned)SCREENWIDTH || (unsigned)y >= (unsigned)SCREENHEIGHT)
         return;
 
+    uint32_t psw = pcfx_irq_save();
     FB_at(g_pcfx_fb_base + FB_YOFFSET(y) + (unsigned)x, 1);
     FB_puti((unsigned)color);
+    pcfx_irq_restore(psw);
 }
 
 //

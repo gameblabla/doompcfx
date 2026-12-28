@@ -31,6 +31,7 @@
  *
  *-----------------------------------------------------------------------------*/
 
+#include "pcfx_dbg.h"
 #include "doomstat.h"
 #include "p_user.h"
 #include "p_spec.h"
@@ -196,11 +197,13 @@ void P_Ticker (void)
                // not if this is an intermission screen
   if(_g->gamestate==GS_LEVEL)
     if (_g->playeringame)
-      P_PlayerThink(&_g->player);
+      { dbg_phase(DBG_PLAYER); P_PlayerThink(&_g->player); }
 #ifdef DEV_TIC_PROFILE
   uint64_t _t1 = itu_ticks();
 #endif
+  dbg_phase(DBG_THINKERS);
   P_RunThinkers();
+  dbg_phase(DBG_SPECIALS);
 #ifdef DEV_TIC_PROFILE
   uint64_t _t2 = itu_ticks();
 #endif
@@ -212,6 +215,7 @@ void P_Ticker (void)
   g_rpa_th_specials += (uint32_t)(itu_ticks() - _t2);
 #endif
   P_MapEnd();
+  dbg_phase(DBG_TICKED);
   _g->leveltime++;                       // for par times
 }
 

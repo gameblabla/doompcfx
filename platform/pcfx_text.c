@@ -24,6 +24,7 @@
 #include <pcfx/vdc.h>
 #include "pcfx_font.h"     /* generated: pcfx_font_pat0/pat1/width, PCFX_FONT_* */
 #include "pcfx_text.h"
+#include "pcfx_dbg.h"
 #include "w_wad.h"         /* W_CacheLumpName: PLAYPAL for the HUD low-nibble remap */
 #include "z_zone.h"
 
@@ -186,6 +187,8 @@ void pcfx_text_hud_update(const unsigned char *strip, const uint32_t *cells)
 {
     build_remap();
     pcfx_text_prealloc();
+    dbg_phase(DBG_HUD);
+    dbg_vdc(1);
 
     for (int tr = 0; tr < PCFX_TEXT_HUD_ROWS; tr++)
         for (int tc = 0; tc < PCFX_TEXT_COLS; tc++) {
@@ -230,6 +233,7 @@ void pcfx_text_hud_update(const unsigned char *strip, const uint32_t *cells)
             vdc_vram_seek(1, tile * 16); for (int i = 0; i < 16; i++) pcfx_vram_put(1, cg1[i]);
         }
     s_hud_shadow_valid = 1;
+    dbg_vdc(0);
 }
 
 /* The tilemap upload is split into STAGE and FLUSH so the deferred gameplay
@@ -270,6 +274,27 @@ void pcfx_text_stage(void)
     s_dirty_last = 0;
 }
 
+static inline void bat_send(int first, int last)
+{
+    if (first > last) return;
+    vdc_vram_seek(0, (u16)first);
+    for (int i = first; i <= last; i++)
+        pcfx_vram_put(0, s_bat_snap[i]);
+
+    vdc_vram_seek(1, (u16)first);
+    for (int i = first; i <= last; i++)
+        pcfx_vram_put(1, (u16)(s_bat_snap[i] | VDC1_BANK));
+}
+
+#ifdef DEV_HWDEBUG
+/* The recorder is off: the next flush brings the text rows back. */
+void pcfx_text_dbg_rows(void)
+{
+    if (s_dirty_first > DBG_CELL(0, 0)) s_dirty_first = DBG_CELL(0, 0);
+    if (s_dirty_last < DBG_CELL(0, DBG_ROWS) - 1) s_dirty_last = DBG_CELL(0, DBG_ROWS) - 1;
+}
+#endif
+
 /* Flush the staged snapshot to both VDCs' BAT (VRAM 0). VDC0 gets the raw tile
  * number (bank 0); VDC1 gets tile | 0x8000 (bank 8) to arm the 256-colour BG
  * combine. Runs in vblank so the VDCs read a complete map for the frame. */
@@ -278,13 +303,14 @@ void pcfx_text_flush(void)
     if (s_snap_first >= BAT_CELLS)
         return;
 
-    vdc_vram_seek(0, (u16)s_snap_first);
-    for (int i = s_snap_first; i <= s_snap_last; i++)
-        pcfx_vram_put(0, s_bat_snap[i]);
-
-    vdc_vram_seek(1, (u16)s_snap_first);
-    for (int i = s_snap_first; i <= s_snap_last; i++)
-        pcfx_vram_put(1, (u16)(s_bat_snap[i] | VDC1_BANK));
+#ifdef DEV_HWDEBUG
+    if (dbg_enabled()) {                    /* its rows are not ours */
+        const int a = s_snap_first, z = s_snap_last;
+        bat_send(a, z < DBG_CELL(0, 0) ? z : DBG_CELL(0, 0) - 1);
+        bat_send(a > DBG_CELL(0, DBG_ROWS) ? a : DBG_CELL(0, DBG_ROWS), z);
+    } else
+#endif
+    bat_send(s_snap_first, s_snap_last);
 
     s_snap_first = BAT_CELLS;
     s_snap_last = 0;
@@ -316,6 +342,7 @@ void pcfx_text_init(void)
             pcfx_vram_put(chip, pat[i]);
     }
 
+    dbg_init();
     pcfx_text_begin();     /* blank tilemap */
     pcfx_text_present();   /* push it so the BG is transparent before it is shown */
 }

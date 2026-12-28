@@ -39,6 +39,7 @@
 #include <pcfx/tetsu.h>
 #include <pcfx/vdc.h>
 
+#include "pcfx_time.h"       /* video_wait_vsync */
 #include "pcfx_weapons.h"   /* generated */
 #include "pcfx_weapon.h"
 #include "pcfx_present.h"   /* flush a deferred present before re-staging the SAT */
@@ -389,6 +390,13 @@ void pcfx_weapon_init(void)
 {
     vdc_init_chip(0);   /* VDC-A: high nibble of the combined 256-colour sprite */
     vdc_init_chip(1);   /* VDC-B: low nibble (+ SAT palette-bank bit3)          */
+
+    /* C6270 2.1.3 (11): behind a write to MWR's access width (the BIOS's may have been
+     * another) no VRAM access before the next vertical blank.  (21): DVSSR, below, not
+     * during a SATB transfer, which is over when raster 262 comes.  Two, because the
+     * VDCs' own blank begins at raster 254, before the one waited for here. */
+    video_wait_vsync();
+    video_wait_vsync();
 
     /* Tetsu palette-offset reg 4: both BG (low byte) and sprites (high byte)
      * start at VCE 0. Generated weapon patterns contain safe DOOM PLAYPAL

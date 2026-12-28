@@ -113,6 +113,10 @@ static inline unsigned pcfx_tetsu_raster_stable(void)
 #define PCFX_VBLANK_SVB     262u   /* C6261 SVB: first blanked raster          */
 #define PCFX_VBLANK_EVB      22u   /* C6261 EVB: first displayed raster        */
 
+/* Wait at least n rasters, so n -HSYNC edges (n > 0).  Registers of the HuC6230 and
+ * HuC6271 are taken over at one. */
+void pcfx_wait_hsyncs(unsigned n);
+
 /* True while the raster is in VERTICAL blanking. The counter wraps mod 262 in
  * the 262-line mode (so 262 itself is not observed) and mod 263 in the 263-line
  * mode; testing both ends keeps this correct either way. */
@@ -139,6 +143,11 @@ static inline int pcfx_in_vblank(void)
  *
  * Full PSW save/restore (not the libpcfx irq_disable helper, which rebuilds
  * PSW from just the ID bit and drops the interrupt-level field). */
+#if defined(DEV_HWDEBUG) && !defined(DEV_HWDEBUG_LIGHT)
+#include "pcfx_dbg.h"
+#define pcfx_irq_save()         dbg_irq_save()
+#define pcfx_irq_restore(psw)   dbg_irq_restore(psw)
+#else
 static inline uint32_t pcfx_irq_save(void)
 {
     uint32_t psw;
@@ -150,6 +159,7 @@ static inline void pcfx_irq_restore(uint32_t psw)
 {
     __asm__ volatile ("ldsr %0, psw" : : "r"(psw) : "memory");
 }
+#endif
 
 /* Select a KING register for a subsequent data read/write (out.h to 0x600). */
 static inline __attribute__((always_inline)) void king_out_idx(uint16_t reg)

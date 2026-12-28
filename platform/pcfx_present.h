@@ -24,6 +24,10 @@ typedef struct {
 } pcfx_flip_t;
 extern volatile pcfx_flip_t g_pcfx_flip;
 
+/* Ticks of the timer interrupt that are certain to come before raster
+ * PCFX_SKY_IDLE_FIRST.  Not 0: the raster is in the picture, no need to read it. */
+extern volatile uint32_t g_pcfx_quiet;
+
 /* Nonzero while the weapon SAT and text that go with a flip are not in VRAM. */
 extern int g_pcfx_upload_pend;
 

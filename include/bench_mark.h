@@ -9,6 +9,9 @@
 #ifdef DEV_BENCH_LOCKSTEP
 extern volatile unsigned int g_bench_mark;
 #define BENCH_MARK(v) (g_bench_mark = (v))
+#elif defined(DEV_HWDEBUG) && !defined(DEV_HWDEBUG_LIGHT)
+extern void dbg_phase(unsigned int);     /* platform/pcfx_dbg.h: shown on the screen */
+#define BENCH_MARK(v) dbg_phase(v)
 #else
 #define BENCH_MARK(v) ((void)0)
 #endif

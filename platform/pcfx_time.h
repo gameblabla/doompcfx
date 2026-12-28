@@ -9,6 +9,10 @@
  * IRQ (pcfx_support.c). Real-time regardless of frame rate. */
 extern volatile uint32_t g_ms_irq;
 
+/* The timer interrupt's watch over the game loop (pcfx_support.c); 0 = off. */
+extern volatile uint32_t g_pcfx_watch;
+void pcfx_watch_kick(int in_level);
+
 /* Install the interval-timer IRQ and start the ms clock. Call once at startup. */
 void pcfx_time_init(void);
 
